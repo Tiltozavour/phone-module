@@ -1,0 +1,29 @@
+{
+  "id": "phone-module",
+  "title": "Phone Module",
+  "description": "Modern smartphone for Foundry VTT.",
+  "version": "0.0.1",
+
+  "authors": [
+    {
+      "name": "Tiltozavour"
+    }
+  ],
+
+  "compatibility": {
+    "minimum": "13",
+    "verified": "14"
+  },
+
+  "esmodules": [
+    "phone.js"
+  ],
+
+  "styles": [
+    "styles/phone.css"
+  ],
+
+  "manifest": "module.json",
+
+  "download": ""
+}

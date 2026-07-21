@@ -1,0 +1,16 @@
+# Зависимости
+node_modules/
+
+# Результаты сборки Vite / TypeScript
+dist/
+build/
+*.tsbuildinfo
+
+# Логи и временные файлы
+*.log
+.DS_Store
+Thumbs.db
+
+# Локальные конфиги редакторов
+.vscode/
+.idea/
