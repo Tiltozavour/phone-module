@@ -5,33 +5,30 @@ export interface PhoneOwner {
     name: string;
     avatar: string;
     isGM: boolean;
+    phone: string;
 }
 
 export class ActorService {
     private static selectedByGM: PhoneOwner | null = null;
-    private static currentFont: string = "system-ui, -apple-system, sans-serif";
-    
 
-   /** Получить текущий выбранный шрифт (с безопасной проверкой) */
+    /** Получить текущий выбранный шрифт */
     public static getFont(): string {
         try {
-            const allData = (game as any).settings?.get("phone-module", ChatStore.SETTING_KEY) || {};
-            return allData["_globalFont"] || "system-ui, sans-serif";
+            const font = (game as any).user?.getFlag("phone-module", "globalFont");
+            return font || "system-ui, sans-serif";
         } catch (e) {
-            // Если настройки еще не зарегистрированы на этапе инициализации
             return "system-ui, sans-serif";
         }
     }
 
-   /** Установить новый шрифт и сохранить его */
+    /** Установить новый шрифт и сохранить его */
     public static async setFont(fontCss: string): Promise<void> {
         try {
-            const allData = structuredClone((game as any).settings.get("phone-module", ChatStore.SETTING_KEY) || {});
-            allData["_globalFont"] = fontCss;
+            const user = (game as any).user;
+            if (user) {
+                await user.setFlag("phone-module", "globalFont", fontCss);
+            }
 
-            await (game as any).settings.set("phone-module", ChatStore.SETTING_KEY, allData);
-
-            // Применяем к интерфейсу
             const phoneEl = document.querySelector('.phone-wrapper') as HTMLElement;
             if (phoneEl) {
                 phoneEl.style.setProperty('--phone-font', fontCss);
@@ -54,7 +51,8 @@ export class ActorService {
                 actorId: actor.id,
                 name: actor.name,
                 avatar: actor.img || "icons/svg/mystery-man.svg",
-                isGM: true
+                isGM: true,
+                phone: this.getPhoneNumber(actor)
             };
         }
     }
@@ -67,7 +65,7 @@ export class ActorService {
     /** Получить текущего владельца открываемого смартфона */
     public static getCurrentOwner(): PhoneOwner | null {
         const user = (game as any).user;
-        const isGM = user.isGM;
+        const isGM = user?.isGM || false;
 
         // 1. Приоритет №1 для ГМа: Ручной выбор в Настройках
         if (isGM && this.selectedByGM) {
@@ -82,39 +80,42 @@ export class ActorService {
                 actorId: actor.id,
                 name: actor.name,
                 avatar: actor.img || "icons/svg/mystery-man.svg",
-                isGM
+                isGM,
+                phone: this.getPhoneNumber(actor)
             };
         }
 
         // 3. Назначенный персонаж игрока
-        if (user.character) {
+        if (user?.character) {
             const actor = user.character;
             return {
                 actorId: actor.id,
                 name: actor.name,
                 avatar: actor.img || "icons/svg/mystery-man.svg",
-                isGM
+                isGM,
+                phone: this.getPhoneNumber(actor)
             };
         }
 
-        // 4. Если это Мастер и ничего не выбрано — режим ГМа по умолчанию
+        // 4. Если это Мастер и ничего не выбрано — возвращаем фейкового владельца
         if (isGM) {
             return {
                 actorId: "gm-admin",
                 name: "Режим Мастера (GM)",
                 avatar: "icons/svg/crown.svg",
-                isGM: true
+                isGM: true,
+                phone: "+1 (0-0-0) 0000-000"
             };
         }
 
         return null;
     }
 
-    /** Список всех персонажей игроков */
+    /** Список всех персонажей игроков (исключая системных NPC) */
     public static getPlayerActors(): Array<{ id: string; name: string }> {
-        const actors = (game as any).actors || [];
+        const actors = (game as any).actors?.contents || [];
         return actors
-            .filter((a: any) => a.hasPlayerOwner)
+            .filter((a: any) => a.hasPlayerOwner && !a.isToken)
             .map((a: any) => ({ id: a.id, name: a.name }));
     }
 
@@ -123,7 +124,6 @@ export class ActorService {
         const configFonts = (CONFIG as any)?.fontDefinitions || {};
         const fontList: Array<{ name: string; font: string }> = [];
 
-        // Перебираем все шрифты, зарегистрированные в Foundry
         for (const fontName of Object.keys(configFonts)) {
             fontList.push({
                 name: fontName,
@@ -131,7 +131,6 @@ export class ActorService {
             });
         }
 
-        // Если по какой-то причине список пуст, добавим базовые фолбэки
         if (fontList.length === 0) {
             fontList.push(
                 { name: "System Default", font: "system-ui, sans-serif" },
@@ -143,12 +142,12 @@ export class ActorService {
     }
 
     /** Получить список актеров/токенов с текущей сцены для импорта */
-    public static getSceneActors(currentOwnerId: string): Array<{ id: string; name: string; avatar: string }> {
+    public static getSceneActors(currentOwnerId: string): Array<{ id: string; name: string; avatar: string; phone: string }> {
         const scene = (canvas as any)?.scene;
         if (!scene) return [];
 
         const tokens = (canvas as any)?.tokens?.placeables || [];
-        const uniqueActorsMap = new Map<string, { id: string; name: string; avatar: string }>();
+        const uniqueActorsMap = new Map<string, { id: string; name: string; avatar: string; phone: string }>();
 
         for (const token of tokens) {
             const actor = token.actor;
@@ -157,7 +156,8 @@ export class ActorService {
                     uniqueActorsMap.set(actor.id, {
                         id: actor.id,
                         name: actor.name,
-                        avatar: actor.img || "icons/svg/mystery-man.svg"
+                        avatar: actor.img || "icons/svg/mystery-man.svg",
+                        phone: this.getPhoneNumber(actor)
                     });
                 }
             }
@@ -166,5 +166,61 @@ export class ActorService {
         return Array.from(uniqueActorsMap.values());
     }
 
-    
+    /** Генерирует случайный номер по шаблону: +1 (x-x-x) xxxx-xxx */
+    private static generateFormattedPhone(): string {
+        const rand = () => Math.floor(Math.random() * 10);
+        return `+1 (${rand()}-${rand()}-${rand()}) ${rand()}${rand()}${rand()}${rand()}-${rand()}${rand()}${rand()}`;
+    }
+
+    /** Получает или генерирует уникальный номер телефона для актера */
+    public static getPhoneNumber(actor: any): string {
+        if (!actor) return "+1 (0-0-0) 0000-000";
+
+        // Защита для режимов без реального Актера
+        if (actor.id === "gm-admin" || typeof actor.getFlag !== "function") {
+            return "+1 (0-0-0) 0000-000";
+        }
+
+        let phone = actor.getFlag("phone-module", "phoneNumber") as string;
+        
+        if (!phone) {
+            phone = this.generateFormattedPhone();
+            
+            // Записываем флаг только если есть права на редактирование Документа
+            const canEdit = actor.isOwner || (game as any).user?.isGM;
+            if (canEdit) {
+                actor.setFlag("phone-module", "phoneNumber", phone).catch((err: any) => {
+                    console.error(`Phone Module | Не удалось сохранить номер для ${actor.name}:`, err);
+                });
+            }
+        }
+        
+        return phone;
+    }
+
+    /** Поиск Актера в Foundry по его номеру телефона (включая токены на сцене) */
+    public static findActorByPhone(phone: string): any | undefined {
+        if (!phone) return undefined;
+
+        // 1. Ищем среди базовых актеров в боковой панели (game.actors)
+        const globalActor = (game as any).actors?.contents.find((a: any) => {
+            return typeof a.getFlag === "function" && a.getFlag("phone-module", "phoneNumber") === phone;
+        });
+
+        if (globalActor) return globalActor;
+
+        // 2. Если не нашли, ищем среди токенов на текущей сцене
+        const tokens = (canvas as any)?.tokens?.placeables || [];
+        for (const token of tokens) {
+            const tokenActor = token.actor;
+            if (tokenActor && typeof tokenActor.getFlag === "function") {
+                const tokenPhone = tokenActor.getFlag("phone-module", "phoneNumber");
+                if (tokenPhone === phone) {
+                    return tokenActor;
+                }
+            }
+        }
+
+        return undefined;
+    }
 }

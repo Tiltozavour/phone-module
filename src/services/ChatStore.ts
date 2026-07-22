@@ -1,3 +1,10 @@
+export interface LocationData {
+    latitude: number;
+    longitude: number;
+    label?: string;      // Например: "Клуб Жаннет", "Кладбище Мон-Руаяль"
+    address?: string;
+}
+
 export interface Message {
     id: string;
     senderId: string;
@@ -5,15 +12,19 @@ export interface Message {
     text: string;
     timestamp: string;
     isIncoming: boolean;
+    location?: LocationData; // Геопозиция, если прикреплена к сообщению
 }
 
 export interface Contact {
-    id: string;
-    name: string;
-    avatar: string;
-    phone?: string;
-    note?: string;
-    lastMessage?: string;
+    id: string;          // Уникальный ID контакта
+    name: string;        // Имя контакта
+    phone: string;       // Уникальный номер телефона (например: "555-0192")
+    avatar: string;      // Ссылка на аватарку
+    isNPC?: boolean;     // Флаг: NPC это или игрок
+    note?: string;       // Заметка к контакту
+    lastMessage?: string;// Последнее сообщение для превью
+    actorId?: string;    // ID актера в Foundry
+    lastLocation?: LocationData; // Последнее известное гео контакта
 }
 
 export interface ActorPhoneData {
@@ -21,51 +32,282 @@ export interface ActorPhoneData {
     messages: Record<string, Message[]>; // Key: contactId
 }
 
+/** Единый "паспорт" любого отправителя/получателя — привязан к номеру, а не к имени актёра */
+export interface Identity {
+    phone: string;
+    name: string;
+    avatar: string;
+    actorId?: string;   // есть, если за номером стоит настоящий Актёр Foundry
+    npcId?: string;     // есть, если за номером стоит "виртуальный" НПС Мастера без актёра
+}
 
 export class ChatStore {
-    public static SETTING_KEY = "chat-history-v2";
+    public static readonly MODULE_ID = "phone-module";
+    public static readonly FLAG_KEY = "phoneData";
 
-    public static registerSettings(): void {
-        (game as any).settings.register("phone-module", this.SETTING_KEY, {
-            name: "Phone Data Store",
-            scope: "world",
-            config: false,
-            type: Object,
-            default: {} // Формат: { [actorId]: { contacts: [...], messages: {...} } }
-        });
+    /** Ключ флага для отдельного, не привязанного к актёру хранилища ГМа (режим "gm-admin") */
+    private static readonly GM_ADMIN_FLAG_KEY = "gmAdminPhoneData";
+
+    /** Данные по умолчанию для новых актеров */
+    private static get defaultData(): ActorPhoneData {
+        return {
+            contacts: [
+                {
+                    id: "jack-toreador",
+                    name: "Джек (Тореадор)",
+                    phone: "555-0192",
+                    avatar: "icons/svg/mystery-man.svg",
+                    isNPC: true,
+                    lastMessage: "Жду тебя возле Клуб Жаннет.",
+                    lastLocation: {
+                        latitude: 45.5017,
+                        longitude: -73.5673,
+                        label: "Клуб Жаннет"
+                    }
+                }
+            ],
+            messages: {
+                "jack-toreador": [
+                    {
+                        id: "m1",
+                        senderId: "jack-toreador",
+                        senderName: "Джек",
+                        text: "Привет! Есть разговор не для чужих ушей.",
+                        timestamp: "22:15",
+                        isIncoming: true
+                    },
+                    {
+                        id: "m2",
+                        senderId: "jack-toreador",
+                        senderName: "Джек",
+                        text: "Скидываю метку, жду тебя.",
+                        timestamp: "22:16",
+                        isIncoming: true,
+                        location: {
+                            latitude: 45.5017,
+                            longitude: -73.5673,
+                            label: "Клуб Жаннет"
+                        }
+                    }
+                ]
+            }
+        };
     }
 
-    /** Получить данные смартфона для конкретного персонажа */
-    public static getActorData(actorId: string): ActorPhoneData {
-        const allData = (game as any).settings.get("phone-module", this.SETTING_KEY) || {};
-        
-        if (!allData[actorId]) {
-            // Тестовые данные по умолчанию для нового персонажа
-            return {
-                contacts: [
-                    {
-                        id: "jack-toreador",
-                        name: "Джек (Тореадор)",
-                        avatar: "icons/svg/mystery-man.svg",
-                        lastMessage: "Жду тебя возле Клуб Жаннет."
-                    }
-                ],
-                messages: {
-                    "jack-toreador": [
-                        {
-                            id: "m1",
-                            senderId: "jack-toreador",
-                            senderName: "Джек",
-                            text: "Привет! Есть разговор не для чужих ушей.",
-                            timestamp: "22:15",
-                            isIncoming: true
-                        }
-                    ]
-                }
-            };
+    /** Пустые данные для нового "виртуального" телефона (например, gm-admin без сохранений) */
+    private static get emptyData(): ActorPhoneData {
+        return { contacts: [], messages: {} };
+    }
+
+    /** Универсальный поиск Актера (работает с вкладкой Actors и токенами на сцене) */
+    public static getActorInstance(actorId: string): any | null {
+        if (!actorId || actorId === "gm-admin") return null;
+
+        // 1. Ищем в глобальном списке актеров
+        let actor = (game as any).actors?.get(actorId);
+
+        // 2. Если не нашли, ищем среди токенов на активной сцене
+        if (!actor && (canvas as any)?.tokens) {
+            const tokens = (canvas as any).tokens.placeables || [];
+            const token = tokens.find((t: any) => t.actor?.id === actorId || t.id === actorId);
+            if (token) actor = token.actor;
         }
 
-        return allData[actorId];
+        return actor || null;
+    }
+
+    /** Внутренний поиск настоящего Актёра по флагу с номером телефона */
+    private static findActorByPhoneNumber(phone: string): any | undefined {
+        const globalActor = (game as any).actors?.contents.find((a: any) =>
+            typeof a.getFlag === "function" && a.getFlag(this.MODULE_ID, "phoneNumber") === phone
+        );
+        if (globalActor) return globalActor;
+
+        const tokens = (canvas as any)?.tokens?.placeables || [];
+        for (const token of tokens) {
+            const tokenActor = token.actor;
+            if (tokenActor && typeof tokenActor.getFlag === "function" && tokenActor.getFlag(this.MODULE_ID, "phoneNumber") === phone) {
+                return tokenActor;
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Главный "справочник" — кто скрывается за номером телефона.
+     * Порядок поиска: сначала зарегистрированные НПС Мастера (у них может не быть Актёра вообще),
+     * затем настоящие Актёры (игроки и НПС-документы Foundry).
+     */
+    public static resolveIdentityByPhone(phone: string): Identity | null {
+        if (!phone) return null;
+
+        const npc = this.getGlobalNPCList().find((n: any) => n.phone === phone);
+        if (npc) {
+            return { phone: npc.phone, name: npc.name, avatar: npc.avatar, npcId: npc.id };
+        }
+
+        const actor = this.findActorByPhoneNumber(phone);
+        if (actor) {
+            return { phone, name: actor.name, avatar: actor.img || "icons/svg/mystery-man.svg", actorId: actor.id };
+        }
+
+        return null;
+    }
+
+    /**
+     * Доставляет входящее сообщение настоящему владельцу номера телефона.
+     * - Если за номером стоит настоящий Актёр — сообщение падает прямо в его телефон.
+     * - Если это "виртуальный" НПС Мастера без Актёра — сообщение падает в личный инбокс
+     *   Мастера (режим "gm-admin"), в отдельную ветку переписки для пары "отправитель + этот НПС",
+     *   чтобы диалоги с разными НПС не перемешивались между собой.
+     * Возвращает targetId — это либо actorId настоящего актёра, либо "gm-admin" — его нужно
+     * передать дальше в сокет-уведомление, чтобы у получателя обновился экран телефона.
+     */
+    public static async deliverMessage(
+        from: Identity,
+        toPhone: string,
+        text: string,
+        location?: LocationData
+    ): Promise<{ delivered: boolean; targetId?: string }> {
+        const target = this.resolveIdentityByPhone(toPhone);
+        if (!target) {
+            return { delivered: false };
+        }
+
+        // Случай 1: получатель — настоящий Актёр (игрок или НПС-документ)
+        if (target.actorId) {
+            const targetData = this.getActorData(target.actorId);
+            let inboxContact = targetData.contacts.find(c => c.phone === from.phone);
+
+            if (!inboxContact) {
+                inboxContact = {
+                    id: `contact-${from.phone}`,
+                    name: from.name,
+                    phone: from.phone,
+                    avatar: from.avatar,
+                    isNPC: !!from.npcId,
+                    lastMessage: ""
+                };
+                targetData.contacts.push(inboxContact);
+            }
+
+            if (!targetData.messages[inboxContact.id]) {
+                targetData.messages[inboxContact.id] = [];
+            }
+
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
+
+            targetData.messages[inboxContact.id].push({
+                id: `msg-${Date.now()}`,
+                senderId: from.actorId || from.npcId || from.phone,
+                senderName: from.name,
+                text: text.trim(),
+                timestamp: timeStr,
+                isIncoming: true,
+                location
+            });
+
+            inboxContact.lastMessage = previewText;
+            if (location) inboxContact.lastLocation = location;
+
+            await this.saveActorData(target.actorId, targetData);
+            return { delivered: true, targetId: target.actorId };
+        }
+
+        // Случай 2: получатель — "виртуальный" НПС Мастера без Актёра.
+        // Складываем в личный инбокс Мастера, отдельной веткой на пару (отправитель + этот НПС).
+        if (target.npcId) {
+            const gmData = this.getActorData("gm-admin");
+            const threadId = `npc-${target.npcId}__${from.phone}`;
+            let thread = gmData.contacts.find(c => c.id === threadId);
+
+            if (!thread) {
+                thread = {
+                    id: threadId,
+                    name: `${from.name} → ${target.name}`,
+                    phone: from.phone,
+                    avatar: from.avatar,
+                    isNPC: false,
+                    note: `Переписка от лица НПС "${target.name}"`,
+                    lastMessage: ""
+                };
+                gmData.contacts.push(thread);
+            }
+
+            if (!gmData.messages[threadId]) {
+                gmData.messages[threadId] = [];
+            }
+
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
+
+            gmData.messages[threadId].push({
+                id: `msg-${Date.now()}`,
+                senderId: from.phone,
+                senderName: from.name,
+                text: text.trim(),
+                timestamp: timeStr,
+                isIncoming: true,
+                location
+            });
+
+            thread.lastMessage = previewText;
+            if (location) thread.lastLocation = location;
+
+            await this.saveActorData("gm-admin", gmData);
+            return { delivered: true, targetId: "gm-admin" };
+        }
+
+        return { delivered: false };
+    }
+
+    /** Получить данные смартфона прямо из флагов Актера (или из флага ГМа для режима "gm-admin") */
+    public static getActorData(actorId: string): ActorPhoneData {
+        // Режим "Панель Мастера" без выбранного токена — своё отдельное хранилище во флаге пользователя
+        if (actorId === "gm-admin") {
+            const user = (game as any).user;
+            const flagsData = user?.getFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY) as ActorPhoneData | undefined;
+            return flagsData ? foundry.utils.deepClone(flagsData) : this.emptyData;
+        }
+
+        const actor = this.getActorInstance(actorId);
+        if (!actor) return this.emptyData;
+
+        const flagsData = actor.getFlag(this.MODULE_ID, this.FLAG_KEY) as ActorPhoneData | undefined;
+        return flagsData ? foundry.utils.deepClone(flagsData) : this.defaultData;
+    }
+
+    /** Сохранить данные смартфона в флаг Актера (или в флаг ГМа для режима "gm-admin") */
+    public static async saveActorData(actorId: string, data: ActorPhoneData): Promise<void> {
+        if (actorId === "gm-admin") {
+            const user = (game as any).user;
+            if (!user) {
+                console.error("Phone Module | Не удалось сохранить данные Панели Мастера: нет активного пользователя");
+                return;
+            }
+            await user.setFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY, data);
+            return;
+        }
+
+        const actor = this.getActorInstance(actorId);
+        if (!actor) {
+            console.error(`Phone Module | Актер не найден для сохранения ID: ${actorId}`);
+            return;
+        }
+
+        // Если у пользователя нет прав на прямое редактирование — отправляем сокет ГМу
+        if (!actor.isOwner && !(game as any).user?.isGM) {
+            (game as any).socket.emit(`module.${this.MODULE_ID}`, {
+                type: "UPDATE_PHONE_DATA",
+                payload: { targetActorId: actor.id, data }
+            });
+            return;
+        }
+
+        await actor.setFlag(this.MODULE_ID, this.FLAG_KEY, data);
     }
 
     /** Отправить сообщение от текущего актера конкретному контакту */
@@ -73,15 +315,10 @@ export class ChatStore {
         ownerActorId: string, 
         contactId: string, 
         text: string, 
-        isIncoming: boolean = false
+        isIncoming: boolean = false,
+        location?: LocationData
     ): Promise<void> {
-        const allData = structuredClone((game as any).settings.get("phone-module", this.SETTING_KEY) || {});
-
-        if (!allData[ownerActorId]) {
-            allData[ownerActorId] = this.getActorData(ownerActorId);
-        }
-
-        const actorData: ActorPhoneData = allData[ownerActorId];
+        const actorData = this.getActorData(ownerActorId);
 
         if (!actorData.messages[contactId]) {
             actorData.messages[contactId] = [];
@@ -96,164 +333,186 @@ export class ChatStore {
             senderName: isIncoming ? "Собеседник" : "Вы",
             text: text.trim(),
             timestamp: timeStr,
-            isIncoming
+            isIncoming,
+            location
         };
 
         actorData.messages[contactId].push(newMsg);
 
-        // Обновляем последнее сообщение в контакте
         const contact = actorData.contacts.find(c => c.id === contactId);
         if (contact) {
-            contact.lastMessage = text.trim();
+            contact.lastMessage = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
+            if (location) {
+                contact.lastLocation = location;
+            }
         }
 
-        await (game as any).settings.set("phone-module", this.SETTING_KEY, allData);
+        await this.saveActorData(ownerActorId, actorData);
     }
 
-    /**
-     * Отправить сообщение от GM (НПС) конкретному игроку/актеру
-     */
+    /** Удобный метод для делиться геопозицией */
+    public static async shareLocation(
+        ownerActorId: string,
+        contactId: string,
+        location: LocationData,
+        caption: string = "Моя геопозиция"
+    ): Promise<void> {
+        await this.sendMessage(ownerActorId, contactId, caption, false, location);
+    }
+
+    /** Отправить сообщение от GM (NPC) конкретному игроку/актеру */
     public static async sendNPCMessage(
         targetActorId: string,
         senderId: string,
         senderName: string,
         text: string,
-        avatar: string = "icons/svg/mystery-man.svg"
+        avatar: string = "icons/svg/mystery-man.svg",
+        senderPhone?: string,
+        location?: LocationData
     ): Promise<void> {
-        // Проверка безопасности: нельзя отправлять от имени других игроков
-        const targetActor = (game as any).actors?.get(targetActorId);
-        const senderActor = (game as any).actors?.get(senderId);
+        const targetActor = this.getActorInstance(targetActorId);
+        const senderActor = this.getActorInstance(senderId);
 
         if (senderActor && senderActor.hasPlayerOwner) {
             ui.notifications?.warn("Нельзя отправлять сообщения от лица персонажей других игроков!");
             return;
         }
 
-        const allData = structuredClone((game as any).settings.get("phone-module", this.SETTING_KEY) || {});
+        const actorData = this.getActorData(targetActorId);
 
-        if (!allData[targetActorId]) {
-            allData[targetActorId] = this.getActorData(targetActorId);
-        }
+        let contact = actorData.contacts.find(c => c.id === senderId || (senderPhone && c.phone === senderPhone));
+        const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
 
-        const actorData: ActorPhoneData = allData[targetActorId];
-
-        // 1. Проверяем, есть ли такой контакт у игрока, если нет — создаем
-        let contact = actorData.contacts.find(c => c.id === senderId);
         if (!contact) {
             contact = {
                 id: senderId,
                 name: senderName,
+                phone: senderPhone || `555-${Math.floor(1000 + Math.random() * 9000)}`,
                 avatar: avatar,
-                lastMessage: text
+                isNPC: true,
+                lastMessage: previewText,
+                lastLocation: location
             };
             actorData.contacts.push(contact);
         } else {
-            contact.lastMessage = text;
+            contact.lastMessage = previewText;
+            if (location) contact.lastLocation = location;
         }
 
-        // 2. Добавляем входящее сообщение в чат
-        if (!actorData.messages[senderId]) {
-            actorData.messages[senderId] = [];
+        if (!actorData.messages[contact.id]) {
+            actorData.messages[contact.id] = [];
         }
 
         const now = new Date();
         const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-        actorData.messages[senderId].push({
+        actorData.messages[contact.id].push({
             id: `msg-${Date.now()}`,
             senderId: senderId,
             senderName: senderName,
             text: text.trim(),
             timestamp: timeStr,
-            isIncoming: true
+            isIncoming: true,
+            location
         });
 
-        await (game as any).settings.set("phone-module", this.SETTING_KEY, allData);
-
-        // Уведомление в интерфейсе Foundry
+        await this.saveActorData(targetActorId, actorData);
         ui.notifications?.info(`📱 [SMS] Сообщение отправлено для ${targetActor?.name || targetActorId}`);
     }
 
-    /**
-     * Добавить новый контакт вручную персонажу
-     */
-   /**
-     * Добавить новый контакт вручную персонажу
-     */
+    /** Добавить новый контакт вручную */
     public static async addContact(
         ownerActorId: string, 
         name: string, 
         avatar: string = "icons/svg/mystery-man.svg",
         phone?: string,
+        isNPC: boolean = false,
         note?: string
     ): Promise<void> {
-        const allData = structuredClone((game as any).settings.get("phone-module", this.SETTING_KEY) || {});
-
-        if (!allData[ownerActorId]) {
-            allData[ownerActorId] = this.getActorData(ownerActorId);
+        if (!ownerActorId) {
+            ui.notifications?.warn("Не удалось определить владельца телефона!");
+            return;
         }
 
-        const actorData: ActorPhoneData = allData[ownerActorId];
+        const actorData = this.getActorData(ownerActorId);
 
-        // Генерируем уникальный ID
-        const contactId = `contact-${Date.now()}`;
-
-        // Проверяем на дубликаты
-        const existing = actorData.contacts.find(c => c.name.toLowerCase() === name.toLowerCase());
+        const existing = actorData.contacts.find(c => c.name.toLowerCase() === name.trim().toLowerCase());
         if (existing) {
             ui.notifications?.warn("Контакт с таким именем уже существует!");
             return;
         }
 
-        // Автогенерация случайного номера вида 555-0192, если не указан
         const generatedPhone = phone && phone.trim() 
             ? phone.trim() 
             : `555-${Math.floor(1000 + Math.random() * 9000)}`;
 
         actorData.contacts.push({
-            id: contactId,
+            id: `contact-${Date.now()}`,
             name: name.trim(),
             avatar: avatar.trim() || "icons/svg/mystery-man.svg",
             phone: generatedPhone,
+            isNPC: isNPC,
             note: note ? note.trim() : "",
             lastMessage: ""
         });
 
-        await (game as any).settings.set("phone-module", this.SETTING_KEY, allData);
+        await this.saveActorData(ownerActorId, actorData);
         ui.notifications?.info(`📇 Контакт "${name}" сохранён!`);
     }
 
-    /**
-     * Удалить контакт и переписку с ним
-     */
+    /** Удалить контакт и переписку */
     public static async removeContact(ownerActorId: string, contactId: string): Promise<void> {
-        const allData = structuredClone((game as any).settings.get("phone-module", this.SETTING_KEY) || {});
-        if (!allData[ownerActorId]) return;
+        const actorData = this.getActorData(ownerActorId);
 
-        const actorData: ActorPhoneData = allData[ownerActorId];
-
-        // Находим контакт для уведомления
         const contact = actorData.contacts.find(c => c.id === contactId);
         const contactName = contact ? contact.name : "Контакт";
 
-        // Удаляем из списка контактов
         actorData.contacts = actorData.contacts.filter(c => c.id !== contactId);
 
-        // По желанию: очищаем сообщения с этим контактом
         if (actorData.messages && actorData.messages[contactId]) {
             delete actorData.messages[contactId];
         }
 
-        await (game as any).settings.set("phone-module", this.SETTING_KEY, allData);
+        await this.saveActorData(ownerActorId, actorData);
         ui.notifications?.info(`🗑️ Контакт "${contactName}" удалён.`);
     }
 
+    /** Собирает список всех уникальных NPC из всех доступных актеров мира */
+    static getGlobalNPCList() {
+        const gm = (game as any).users?.find((u: any) => u.isGM);
+        return gm?.getFlag(this.MODULE_ID, "globalNPCs") || [];
+    }
+
+
+    /** Зарегистрировать нового NPC в базе Мастера */
+    static async registerNPC(name: string, avatar: string, phone?: string) {
+        const gm = (game as any).users?.find((u: any) => u.isGM);
+        if (!gm) return;
+        
+        const npcs = this.getGlobalNPCList();
+        npcs.push({
+            id: `npc-${Date.now()}`,
+            name: name,
+            avatar: avatar,
+            phone: phone || `555-${Math.floor(1000 + Math.random() * 9000)}`,
+            isNPC: true
+        });
+        
+        await gm.setFlag(this.MODULE_ID, "globalNPCs", npcs);
+    }
 }
 
-Hooks.once("init", () => {
-    // Регистрируем настройки модуля при старте
-    ChatStore.registerSettings();
+// Инициализация обработчика Сокетов
+Hooks.once("ready", () => {
+    (game as any).socket.on(`module.${ChatStore.MODULE_ID}`, async (message: any) => {
+        if (!(game as any).user?.isGM) return;
+
+        if (message.type === "UPDATE_PHONE_DATA") {
+            const { targetActorId, data } = message.payload;
+            const targetActor = ChatStore.getActorInstance(targetActorId);
+            if (targetActor) {
+                await targetActor.setFlag(ChatStore.MODULE_ID, ChatStore.FLAG_KEY, data);
+            }
+        }
+    });
 });
-
-
-

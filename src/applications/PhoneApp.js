@@ -52,6 +52,24 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     _replaceHTML(result, content, options) {
         content.replaceChildren(result);
     }
+    _getCurrentTime() {
+        const now = new Date();
+        const hours = String(now.getHours()).padStart(2, '0');
+        const minutes = String(now.getMinutes()).padStart(2, '0');
+        return `${hours}:${minutes}`;
+    }
+    _updateScreen(htmlContent) {
+        const screen = document.getElementById("phone-screen");
+        if (screen) {
+            screen.innerHTML = htmlContent;
+        }
+    }
+    _scrollToBottom() {
+        const container = document.getElementById("messages-container");
+        if (container) {
+            container.scrollTop = container.scrollHeight;
+        }
+    }
     _getHomeScreenHTML(owner) {
         return `
             <div class="phone-home-screen">
@@ -93,7 +111,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         `;
     }
     _getSettingsHTML(owner) {
-        const isGM = game.user.isGM;
+        const isGM = game.user?.isGM;
         const playerActors = isGM ? ActorService.getPlayerActors() : [];
         const currentSelectedId = ActorService.getGMSelectedActorId();
         const currentFont = ActorService.getFont();
@@ -104,7 +122,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     <i class="fa-solid fa-crown"></i> Панель Мастера
                 </label>
                 <div style="font-size: 11px; color: #ccc; margin: 6px;">Просмотр телефона игрока:</div>
-                <select id="gm-switch-actor-select">
+                <select id="gm-switch-actor-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px;">
                     <option value="">-- Мой телефон / Выделенный токен --</option>
                     ${playerActors.map(a => `<option value="${a.id}" ${a.id === currentSelectedId ? 'selected' : ''}>${a.name}</option>`).join('')}
                 </select>
@@ -115,20 +133,19 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 <div class="app-header" style="margin-bottom: 20px;">
                     <h2>Настройки</h2>
                 </div>
-                <div class="settings-group" style="background: rgb(255,255,255,0.05); padding: 12px; border-radius: 10px; margin: 8px;">
+                <div class="settings-group" style="background: rgba(255,255,255,0.05); padding: 12px; border-radius: 10px; margin: 8px;">
                     <div style="font-size: 11px; color: #aaa;">Текущий владелец устройства:</div>
                     <div style="font-size: 14px; font-weight: 600; margin: 4px; color: #fff;">${owner.name}</div>
+                    <div style="font-size: 11px; color: #aaa; margin-top: 6px;">Ваш номер телефона:</div>
+                    <div style="font-size: 14px; font-weight: 600; margin: 4px; color: #4ade80; letter-spacing: 0.5px;">${owner.phone}</div>
                 </div>
 
-
-              <div class="settings-group" style="background: rgba(255,255,255,0.05); padding: 8px; border-radius: 10px; margin: 8px;">
-              <label style="font-size: 12px; color: #aaa; display: block; margin: 8px;">Шрифт интерфейса </label>
-            
-              <select id="phone-font-select" 
-                style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 6px; font-size: 11px;">
-                      ${availableFonts.map(f => `<option value="${f.font}" ${f.font === currentFont ? 'selected' : ''}>${f.name}</option>`).join('')}
-                </select>
-            </div>
+                <div class="settings-group" style="background: rgba(255,255,255,0.05); padding: 8px; border-radius: 10px; margin: 8px;">
+                    <label style="font-size: 12px; color: #aaa; display: block; margin: 8px;">Шрифт интерфейса</label>
+                    <select id="phone-font-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 6px; font-size: 11px;">
+                        ${availableFonts.map(f => `<option value="${f.font}" ${f.font === currentFont ? 'selected' : ''}>${f.name}</option>`).join('')}
+                    </select>
+                </div>
 
                 ${gmSettingsBlock}
             </div>
@@ -137,25 +154,126 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     _getMessengerListHTML(owner) {
         const actorData = ChatStore.getActorData(owner.actorId);
         const items = actorData.contacts.map(c => `
-
-            <div class="chat-item" data-contact-id="${c.id}">
-                <img class="chat-avatar" src="${c.avatar}" alt="${c.name}">
-                <div class="chat-info">
+            <div class="chat-item" data-contact-id="${c.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
+                <img class="chat-avatar" src="${c.avatar}" alt="${c.name}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
+                <div class="chat-info" style="flex: 1; overflow: hidden;">
                     <div class="chat-header">
-                        <span class="chat-name">${c.name}</span>
+                        <span class="chat-name" style="font-weight: 600; color: #fff; font-size: 13px;">${c.name}</span>
                     </div>
-                    <p class="chat-last-msg">${c.lastMessage || 'Нет сообщений'}</p>
+                    <p class="chat-last-msg" style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${c.lastMessage || 'Нет сообщений'}</p>
                 </div>
             </div>
-
         `).join("");
         return `
             <div class="messenger-app">
-                <div class="app-header">
-                    <h2>Чаты</h2>
+                <div class="app-header" style="padding: 10px 15px;">
+                    <h2 style="margin: 0;">Чаты</h2>
                 </div>
-                <div class="chat-list">
-                    ${items}
+                <div class="chat-list" style="padding: 10px;">
+                    ${items.length > 0 ? items : '<p style="color:#777; text-align:center; padding: 20px;">Нет активных диалогов</p>'}
+                </div>
+            </div>
+        `;
+    }
+    _getContactsListHTML(owner) {
+        const actorData = ChatStore.getActorData(owner.actorId);
+        const contacts = actorData.contacts || [];
+        const headerBtns = `
+            <div style="display: flex; gap: 6px;">
+                <button id="open-import-contact-btn" class="add-btn" title="Импорт со сцены" style="background: none; border: none; color: #fff; cursor: pointer; font-size: 14px;"><i class="fa-solid fa-users"></i></button>
+                <button id="open-add-contact-btn" class="add-btn" title="Добавить контакт" style="background: none; border: none; color: #fff; cursor: pointer; font-size: 14px;"><i class="fa-solid fa-plus"></i></button>
+            </div>
+        `;
+        if (game.user?.isGM) {
+            const playerContacts = contacts.filter(c => !c.isNPC);
+            const npcContacts = contacts.filter(c => c.isNPC);
+            return `
+                <div class="app-header contacts-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 15px;">
+                    <h2 style="margin: 0;">Контакты</h2>
+                    ${headerBtns}
+                </div>
+                
+                <div class="contacts-list" style="padding: 10px; overflow-y: auto; flex: 1;">
+                    <div class="contacts-group-title" style="font-size: 10px; color: #888; text-transform: uppercase; margin: 4px 8px; font-weight: bold;">
+                        <i class="fa-solid fa-user"></i> Игроки
+                    </div>
+                    ${playerContacts.map(c => this._renderContactItem(c)).join('')}
+
+                    <div class="contacts-divider" style="height: 1px; background: rgba(255, 255, 255, 0.12); margin: 12px 8px;"></div>
+
+                    <div class="contacts-group-title" style="font-size: 10px; color: #ffcc00; text-transform: uppercase; margin: 4px 8px; font-weight: bold;">
+                        <i class="fa-solid fa-mask"></i> NPC / Организации
+                    </div>
+                    ${npcContacts.map(c => this._renderContactItem(c)).join('')}
+                </div>
+            `;
+        }
+        return `
+            <div class="app-header contacts-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 15px;">
+                <h2 style="margin: 0;">Контакты</h2>
+                ${headerBtns}
+            </div>
+            <div class="contacts-list" style="padding: 10px; overflow-y: auto; flex: 1;">
+                ${contacts.map(c => this._renderContactItem(c)).join('')}
+            </div>
+        `;
+    }
+    _renderContactItem(contact) {
+        return `
+            <div class="contact-item" data-contact-id="${contact.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; justify-content: space-between;">
+                <div style="display: flex; align-items: center; flex: 1; overflow: hidden;">
+                    <img src="${contact.avatar}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
+                    <div class="contact-info" style="flex: 1; overflow: hidden;">
+                        <div class="contact-name" style="font-weight: 600; color: #fff; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${contact.name}</div>
+                        <div class="contact-phone" style="font-size: 11px; color: #888;">${contact.phone || 'Без номера'}</div>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 8px;">
+                    <button class="start-chat-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #2563eb; cursor: pointer;"><i class="fa-solid fa-comment"></i></button>
+                    <button class="delete-contact-btn" data-contact-id="${contact.id}" data-contact-name="${contact.name}" style="background: none; border: none; color: #ef4444; cursor: pointer;"><i class="fa-solid fa-trash"></i></button>
+                </div>
+            </div>
+        `;
+    }
+    _getAddContactFormHTML() {
+        const isGM = game.user?.isGM;
+        return `
+            <div class="add-contact-screen">
+                <div class="app-header chat-header-nav" style="display: flex; align-items: center; gap: 10px; padding: 10px 15px;">
+                    <button id="back-to-contacts-btn" class="back-btn"><i class="fa-solid fa-chevron-left"></i></button>
+                    <h3 style="margin: 0;">Новый контакт</h3>
+                </div>
+                <div class="add-contact-form" style="padding: 15px; display: flex; flex-direction: column; gap: 12px;">
+                    <div class="form-group">
+                        <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-user"></i> Имя / Псевдоним</label>
+                        <input type="text" id="new-contact-name" placeholder="Например: Детектив Миллер" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
+                    </div>
+
+                    <div class="form-group">
+                        <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-phone"></i> Номер телефона</label>
+                        <input type="text" id="new-contact-phone" placeholder="Необязательно (например: 555-0199)" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
+                    </div>
+
+                    <div class="form-group">
+                        <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-image"></i> Путь к аватарке</label>
+                        <input type="text" id="new-contact-avatar" placeholder="icons/svg/mystery-man.svg" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
+                    </div>
+
+                    <div class="form-group">
+                        <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-sticky-note"></i> Заметка</label>
+                        <textarea id="new-contact-note" rows="3" placeholder="Связной из участка..." style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px; resize:none;"></textarea>
+                    </div>
+
+                    ${isGM ? `
+                    <div class="form-group" style="display: flex; align-items: center; gap: 8px;">
+                        <input type="checkbox" id="new-contact-is-npc" style="cursor: pointer;">
+                        <label for="new-contact-is-npc" style="font-size: 12px; color: #ffcc00; cursor: pointer;"><i class="fa-solid fa-mask"></i> Это NPC / Организация</label>
+                    </div>
+                    ` : ''}
+
+                    <button id="save-contact-btn" class="save-btn" style="background: #2563eb; color: #fff; border: none; padding: 8px; border-radius: 6px; cursor: pointer; margin-top: 10px;">
+                        <i class="fa-solid fa-check"></i> Сохранить контакт
+                    </button>
                 </div>
             </div>
         `;
@@ -163,39 +281,70 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     _getChatConversationHTML(owner, contact) {
         const actorData = ChatStore.getActorData(owner.actorId);
         const messages = actorData.messages[contact.id] || [];
-        // Проверяем: просматривает ли ГМ чужой телефон
-        const isGMViewOnly = game.user.isGM && owner.actorId !== "gm-admin";
+        let gmSenderBar = '';
+        if (game.user?.isGM) {
+            const globalNPCs = ChatStore.getGlobalNPCList();
+            gmSenderBar = `
+                <div class="gm-sender-bar" style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #111; border-top: 1px solid rgba(255,255,255,0.1);">
+                    <label style="font-size: 10px; color: #ffcc00; white-space: nowrap; font-weight: bold;">
+                        <i class="fa-solid fa-mask"></i> Отправить от:
+                    </label>
+                    <select id="gm-sender-select" style="flex: 1; background: #222; color: #fff; border: 1px solid #444; font-size: 11px; border-radius: 4px; padding: 3px 6px;">
+                        <option value="owner">${owner.name} (Владелец)</option>
+                        ${globalNPCs.map((npc) => `<option value="${npc.id}">${npc.name} (${npc.phone || 'без №'})</option>`).join('')}
+                    </select>
+                </div>
+            `;
+        }
         const messagesHTML = messages.map(m => `
-
-            <div class="message-bubble ${m.isIncoming ? 'incoming' : 'outgoing'}">
-                <p class="message-text">${m.text}</p>
-                <span class="message-time">${m.timestamp}</span>
+            <div class="message-bubble ${m.isIncoming ? 'incoming' : 'outgoing'}" style="align-self: ${m.isIncoming ? 'flex-start' : 'flex-end'}; max-width: 75%; background: ${m.isIncoming ? '#27272a' : '#2563eb'}; color: #fff; padding: 8px 12px; border-radius: 12px; font-size: 12px; margin-bottom: 6px;">
+                <p class="message-text" style="margin: 0;">${m.text}</p>
+                <span class="message-time" style="font-size: 9px; color: rgba(255,255,255,0.6); text-align: right; display: block; margin-top: 4px;">${m.timestamp}</span>
             </div>
         `).join("");
-        const inputBarHTML = isGMViewOnly ? `
-            <div class="chat-input-bar readonly-bar">
-                <div class="gm-readonly-note">
-                    <i class="fa-solid fa-eye"></i> Режим просмотра ГМа
-                </div>
-            </div>
-        ` : `
-
-            <div class="chat-input-bar">
-                <input type="text" id="chat-message-input" placeholder="Сообщение..." autocomplete="off">
-                <button id="send-msg-btn"><i class="fa-solid fa-paper-plane"></i></button>
-            </div>
-        `;
         return `
-
-            <div class="chat-conversation">
-                <div class="app-header chat-header-nav">
-                    <button id="back-to-chats-btn" class="back-btn"><i class="fa-solid fa-chevron-left"></i></button>
-                    <h3>${contact.name}</h3>
+            <div class="chat-conversation" style="display: flex; flex-direction: column; height: 100%;">
+                <div class="app-header chat-header-nav" style="display: flex; align-items: center; gap: 10px; padding: 10px 15px;">
+                    <button id="back-to-chats-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                    <img src="${contact.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+                    <h3 style="margin: 0; font-size: 14px;">${contact.name}</h3>
                 </div>
-                <div class="messages-container" id="messages-container">
+                
+                <div class="messages-container" id="messages-container" style="flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column;">
                     ${messagesHTML}
                 </div>
-                ${inputBarHTML}
+
+                ${gmSenderBar}
+
+                <div class="chat-input-bar" style="display: flex; gap: 8px; padding: 8px; background: #18181b; border-top: 1px solid rgba(255,255,255,0.05);">
+                    <input type="text" id="chat-message-input" placeholder="Сообщение..." autocomplete="off" style="flex: 1; background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 18px; padding: 6px 12px; font-size: 12px;">
+                    <button id="send-msg-btn" style="background: #2563eb; color: #fff; border: none; border-radius: 50%; width: 32px; height: 32px; cursor: pointer;"><i class="fa-solid fa-paper-plane"></i></button>
+                </div>
+            </div>
+        `;
+    }
+    _getImportContactHTML(owner) {
+        const sceneActors = ActorService.getSceneActors(owner.actorId);
+        const items = sceneActors.map(a => `
+            <div class="import-actor-item" data-actor-id="${a.id}" data-actor-name="${a.name}" data-actor-avatar="${a.avatar}" data-actor-phone="${a.phone}" style="display: flex; align-items: center; justify-content: space-between; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05);">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <img src="${a.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+                    <span style="font-size: 13px; color: #fff;">${a.name}</span>
+                </div>
+                <button class="add-imported-btn" style="background: #2563eb; color: #fff; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-user-plus"></i> Добавить
+                </button>
+            </div>
+        `).join('');
+        return `
+            <div class="import-contacts-screen">
+                <div class="app-header chat-header-nav" style="display: flex; align-items: center; gap: 10px; padding: 10px 15px;">
+                    <button id="back-to-contacts-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                    <h3 style="margin: 0;">Импорт со сцены</h3>
+                </div>
+                <div class="import-list" style="padding: 10px; overflow-y: auto;">
+                    ${items.length > 0 ? items : '<p style="color:#777; text-align:center; padding: 20px;">На сцене нет других персонажей</p>'}
+                </div>
             </div>
         `;
     }
@@ -206,7 +355,6 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             if (owner)
                 this._updateScreen(this._getHomeScreenHTML(owner));
         });
-        // Добавляем async перед параметром (e)
         html.addEventListener('click', async (e) => {
             const target = e.target;
             const owner = ActorService.getCurrentOwner();
@@ -226,18 +374,19 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 }
                 return;
             }
-            // Открыть экран импорта со сцены
             if (target.closest('#open-import-contact-btn')) {
                 this._updateScreen(this._getImportContactHTML(owner));
                 return;
             }
-            // Импорт персонажа со сцены
             const importItem = target.closest('.import-actor-item');
             if (importItem && (target.closest('.add-imported-btn') || target.classList.contains('import-actor-item'))) {
                 const name = importItem.dataset.actorName;
                 const avatar = importItem.dataset.actorAvatar;
+                const phone = importItem.dataset.actorPhone;
                 if (name && avatar) {
-                    await ChatStore.addContact(owner.actorId, name, avatar);
+                    // Важно: передаём настоящий номер актёра, а не даём ChatStore сгенерировать случайный —
+                    // иначе доставка сообщений этому контакту не будет находить настоящего адресата.
+                    await ChatStore.addContact(owner.actorId, name, avatar, phone);
                     this._updateScreen(this._getContactsListHTML(owner));
                 }
                 return;
@@ -289,15 +438,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             }
             if (target.closest('#send-msg-btn')) {
                 await this._handleSendMessage();
+                return;
             }
-            // Удаление контакта
             const deleteBtn = target.closest('.delete-contact-btn');
             if (deleteBtn) {
-                e.stopPropagation(); // Чтобы не срабатывал клик по самому контакту
+                e.stopPropagation();
                 const contactId = deleteBtn.dataset.contactId;
                 const contactName = deleteBtn.dataset.contactName || "контакт";
                 if (contactId) {
-                    // Используем стандартное окно подтверждения Foundry
                     const confirm = await Dialog.confirm({
                         title: "Удаление контакта",
                         content: `<p>Вы уверены, что хотите удалить <b>${contactName}</b> из записной книжки?</p>`,
@@ -335,131 +483,12 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             }
         });
     }
-    async _handleSendMessage() {
-        const owner = ActorService.getCurrentOwner();
-        if (!this.currentContactId || !owner)
-            return;
-        const input = document.getElementById('chat-message-input');
-        if (!input || !input.value.trim())
-            return;
-        const text = input.value;
-        input.value = "";
-        // Отправка сохраняет сообщение именно владельцу открытого в данный момент телефона!
-        await ChatStore.sendMessage(owner.actorId, this.currentContactId, text, false);
-        const actorData = ChatStore.getActorData(owner.actorId);
-        const contact = actorData.contacts.find(c => c.id === this.currentContactId);
-        if (contact) {
-            this._updateScreen(this._getChatConversationHTML(owner, contact));
-            this._scrollToBottom();
-        }
-    }
-    _scrollToBottom() {
-        setTimeout(() => {
-            const container = document.getElementById('messages-container');
-            if (container)
-                container.scrollTop = container.scrollHeight;
-        }, 50);
-    }
-    _updateScreen(htmlContent) {
-        const screen = document.getElementById('phone-screen');
-        if (screen) {
-            screen.innerHTML = htmlContent;
-        }
-    }
-    _getCurrentTime() {
-        return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    }
-    _getContactsListHTML(owner) {
-        const actorData = ChatStore.getActorData(owner.actorId);
-        const contacts = actorData.contacts;
-        const isGMViewOnly = game.user.isGM && owner.actorId !== "gm-admin";
-        const items = contacts.map(c => `
-            <div class="contact-item" data-contact-id="${c.id}">
-                <img class="contact-avatar" src="${c.avatar}" alt="${c.name}">
-                <div class="contact-info">
-                    <span class="contact-name">${c.name}</span>
-                    <span class="contact-phone" style="display:block; font-size:11px; color:#888;">${c.phone || ''}</span>
-                </div>
-
-                <div class="contact-actions" style="display: flex; gap: 6px;">
-                    <button class="start-chat-btn" data-contact-id="${c.id}" title="Написать">
-                        <i class="fa-solid fa-comment-dots"></i>
-                    </button>
-
-                    ${!isGMViewOnly ? `
-                        <button class="delete-contact-btn" data-contact-id="${c.id}" data-contact-name="${c.name}" title="Удалить" style="background: rgba(255, 50, 50, 0.2); color: #ff5555; border: none; width: 32px; height: 32px; border-radius: 50%; cursor: pointer;">
-                            <i class="fa-solid fa-trash"></i>
-                        </button>
-                    ` : ''}
-                </div>
-            </div>
-        `).join("");
-        const actionsHTML = !isGMViewOnly ? `
-
-            <div class="contacts-header-actions">
-                <button id="open-import-contact-btn" class="add-contact-header-btn" title="Добавить со сцены">
-                    <i class="fa-solid fa-users"></i>
-                </button>
-
-                <button id="open-add-contact-btn" class="add-contact-header-btn" title="Новый контакт">
-                    <i class="fa-solid fa-user-plus"></i>
-                </button>
-            </div>
-        ` : '';
-        return `
-
-            <div class="contacts-app">
-                <div class="app-header contacts-header">
-                    <h2>Контакты</h2>
-                    ${actionsHTML}
-                </div>
-
-                <div class="contacts-list">
-                    ${items.length > 0 ? items : '<p class="empty-contacts">Записная книжка пуста</p>'}
-                </div>
-            </div>
-        `;
-    }
-    _getAddContactFormHTML() {
-        return `
-            <div class="add-contact-screen">
-                <div class="app-header chat-header-nav">
-                    <button id="back-to-contacts-btn" class="back-btn"><i class="fa-solid fa-chevron-left"></i></button>
-                    <h3>Новый контакт</h3>
-                </div>
-                <div class="add-contact-form">
-                    <div class="form-group">
-                        <label><i class="fa-solid fa-user"></i> Имя / Псевдоним</label>
-                        <input type="text" id="new-contact-name" placeholder="Например: Детектив Миллер" autocomplete="off">
-                    </div>
-
-                    <div class="form-group">
-                        <label><i class="fa-solid fa-phone"></i> Номер телефона</label>
-                        <input type="text" id="new-contact-phone" placeholder="Необязательно (например: 555-0199)" autocomplete="off">
-                    </div>
-
-                    <div class="form-group">
-                        <label><i class="fa-solid fa-image"></i> Путь к аватарке</label>
-                        <input type="text" id="new-contact-avatar" placeholder="icons/svg/mystery-man.svg" autocomplete="off">
-                    </div>
-
-                    <div class="form-group">
-                        <label><i class="fa-solid fa-sticky-note"></i> Заметка</label>
-                        <textarea id="new-contact-note" rows="3" placeholder="Задолжал 500$, связной из 13 участка..." style="resize:none;"></textarea>
-                    </div>
-
-                    <button id="save-contact-btn" class="save-btn">
-                        <i class="fa-solid fa-check"></i> Сохранить контакт
-                    </button>
-                </div>
-            </div>
-        `;
-    }
     async _handleAddContactSave(owner) {
         const nameInput = document.getElementById('new-contact-name');
         const phoneInput = document.getElementById('new-contact-phone');
         const avatarInput = document.getElementById('new-contact-avatar');
         const noteInput = document.getElementById('new-contact-note');
+        const isNpcCheckbox = document.getElementById('new-contact-is-npc');
         if (!nameInput || !nameInput.value.trim()) {
             ui.notifications?.warn("Введите имя контакта!");
             return;
@@ -468,34 +497,69 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const phone = phoneInput?.value.trim();
         const avatar = avatarInput?.value.trim() || "icons/svg/mystery-man.svg";
         const note = noteInput?.value.trim();
-        await ChatStore.addContact(owner.actorId, name, avatar, phone, note);
-        // Возвращаемся к списку контактов
+        const isNPC = isNpcCheckbox ? isNpcCheckbox.checked : false;
+        const actorData = ChatStore.getActorData(owner.actorId);
+        const existingContact = actorData.contacts.find(c => c.name.toLowerCase() === name.toLowerCase());
+        if (existingContact) {
+            ui.notifications?.info(`Контакт "${name}" уже есть в списке!`);
+            this._updateScreen(this._getContactsListHTML(owner));
+            return;
+        }
+        await ChatStore.addContact(owner.actorId, name, avatar, phone, isNPC, note);
+        if (game.user?.isGM && isNPC) {
+            const globalNPCs = ChatStore.getGlobalNPCList();
+            const existingNPC = globalNPCs.find((n) => n.name.toLowerCase() === name.toLowerCase());
+            if (!existingNPC) {
+                await ChatStore.registerNPC(name, avatar, phone);
+            }
+        }
         this._updateScreen(this._getContactsListHTML(owner));
     }
-    _getImportContactHTML(owner) {
-        const sceneActors = ActorService.getSceneActors(owner.actorId);
-        const items = sceneActors.map(a => `
-            <div class="import-actor-item" data-actor-id="${a.id}" data-actor-name="${a.name}" data-actor-avatar="${a.avatar}">
-                <img class="contact-avatar" src="${a.avatar}" alt="${a.name}">
-                <div class="contact-info">
-                    <span class="contact-name">${a.name}</span>
-                </div>
-                <button class="add-imported-btn">
-                    <i class="fa-solid fa-plus"></i>
-                </button>
-            </div>
-        `).join("");
-        return `
-
-            <div class="import-contact-screen">
-                <div class="app-header chat-header-nav">
-                    <button id="back-to-contacts-btn" class="back-btn"><i class="fa-solid fa-chevron-left"></i></button>
-                    <h3>Персонажи сцены</h3>
-                </div>
-                <div class="contacts-list import-list" style="padding: 10px;">
-                    ${items.length > 0 ? items : '<p class="empty-contacts">На текущей сцене нет других персонажей</p>'}
-                </div>
-            </div>
-        `;
+    async _handleSendMessage() {
+        const owner = ActorService.getCurrentOwner();
+        if (!this.currentContactId || !owner)
+            return;
+        const input = document.getElementById("chat-message-input");
+        if (!input || !input.value.trim())
+            return;
+        const text = input.value.trim();
+        input.value = "";
+        const actorData = ChatStore.getActorData(owner.actorId);
+        const contact = actorData.contacts.find(c => c.id === this.currentContactId);
+        if (!contact)
+            return;
+        // Если ГМ выбрал в баре "отправить от" конкретного НПС — используем его личность вместо владельца телефона
+        const senderSelect = document.getElementById("gm-sender-select");
+        const senderMode = senderSelect ? senderSelect.value : "owner";
+        let fromIdentity;
+        if (game.user?.isGM && senderMode !== "owner") {
+            const npc = ChatStore.getGlobalNPCList().find((n) => n.id === senderMode);
+            if (!npc)
+                return;
+            fromIdentity = { phone: npc.phone, name: npc.name, avatar: npc.avatar };
+        }
+        else {
+            fromIdentity = { phone: owner.phone, name: owner.name, avatar: owner.avatar };
+        }
+        // 1. Кладём сообщение в диалог, который сейчас открыт (что видит отправитель у себя на экране)
+        await ChatStore.sendMessage(owner.actorId, contact.id, text, false);
+        // 2. Доставляем настоящему адресату СТРОГО по номеру телефона контакта, а не по имени
+        if (contact.phone) {
+            const delivery = await ChatStore.deliverMessage(fromIdentity, contact.phone, text);
+            if (delivery.delivered && delivery.targetId) {
+                game.socket.emit(`module.${ChatStore.MODULE_ID}`, {
+                    type: "NEW_MESSAGE",
+                    payload: { targetActorId: delivery.targetId, senderName: fromIdentity.name, text }
+                });
+            }
+            else if (!delivery.delivered) {
+                ui.notifications?.warn(`Не удалось найти владельца номера ${contact.phone} — сообщение не доставлено.`);
+            }
+        }
+        else {
+            ui.notifications?.warn("У этого контакта не указан номер телефона — сообщение сохранено только у вас.");
+        }
+        this._updateScreen(this._getChatConversationHTML(owner, contact));
+        this._scrollToBottom();
     }
 }
