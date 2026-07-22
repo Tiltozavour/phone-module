@@ -5,6 +5,8 @@ import { ChatStore, Contact } from "../services/ChatStore";
 
 export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     private currentContactId: string | null = null;
+    private npcInboxContext: { playerActorId: string; npcId: string } | null = null;
+    private currentScreen: 'home' | 'messenger' | 'contacts' | 'settings' | 'gm-compose' | 'npc-inbox' = 'home';
 
     static override DEFAULT_OPTIONS = {
         id: "phone-app",
@@ -37,6 +39,32 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             return phoneContainer;
         }
 
+        let screenContent: string;
+        if (this.currentContactId) {
+            const actorData = ChatStore.getActorData(owner.actorId);
+            const contact = actorData.contacts.find(c => c.id === this.currentContactId);
+            if (contact) {
+                if (contact.unreadCount) {
+                    contact.unreadCount = 0;
+                    await ChatStore.saveActorData(owner.actorId, actorData);
+                }
+                screenContent = this._getChatConversationHTML(owner, contact);
+            } else {
+                screenContent = this._getHomeScreenHTML(owner);
+            }
+        } else if (this.npcInboxContext) {
+            screenContent = this._getNpcInboxThreadHTML(this.npcInboxContext.playerActorId, this.npcInboxContext.npcId);
+        } else {
+            switch (this.currentScreen) {
+                case 'messenger': screenContent = this._getMessengerListHTML(owner); break;
+                case 'contacts': screenContent = this._getContactsListHTML(owner); break;
+                case 'settings': screenContent = this._getSettingsHTML(owner); break;
+                case 'gm-compose': screenContent = this._getGmComposeHTML(owner); break;
+                case 'npc-inbox': screenContent = this._getNpcInboxListHTML(); break;
+                default: screenContent = this._getHomeScreenHTML(owner);
+            }
+        }
+
         phoneContainer.innerHTML = `
             <div class="phone-status-bar">
                 <span class="phone-time">${this._getCurrentTime()}</span>
@@ -48,7 +76,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             </div>
 
             <div class="phone-screen" id="phone-screen">
-                ${this._getHomeScreenHTML(owner)}
+                ${screenContent}
             </div>
 
             <div class="phone-nav-bar">
@@ -58,6 +86,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
         this._attachEventListeners(phoneContainer);
         return phoneContainer;
+    }
+
+    protected override _onRender(context: Record<string, unknown>, options: Record<string, unknown>): void {
+        // Если после обновления мы всё ещё в открытом чате — прокручиваем его вниз,
+        // как при обычной отправке сообщения.
+        if (this.currentContactId) {
+            this._scrollToBottom();
+        }
     }
 
     protected override _replaceHTML(
@@ -90,6 +126,9 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     }
 
     private _getHomeScreenHTML(owner: PhoneOwner): string {
+        const actorData = ChatStore.getActorData(owner.actorId);
+        const totalUnread = actorData.contacts.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+
         return `
             <div class="phone-home-screen">
                 <div class="phone-clock-widget">
@@ -98,9 +137,10 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 </div>
 
                 <div class="phone-app-grid">
-                    <button class="phone-app-icon" data-app="messenger">
+                    <button class="phone-app-icon" data-app="messenger" style="position: relative;">
                         <div class="icon-bg messenger-bg">
                             <i class="fa-solid fa-comment-dots"></i>
+                            ${totalUnread ? `<span class="unread-badge" style="position: absolute; top: -4px; right: -4px; background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; min-width: 18px; height: 18px; border-radius: 9px; display: flex; align-items: center; justify-content: center; padding: 0 4px;">${totalUnread}</span>` : ''}
                         </div>
                         <span>Чат</span>
                     </button>
@@ -125,9 +165,185 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                         </div>
                         <span>Настройки</span>
                     </button>
+
+                    ${(game as any).user?.isGM ? `
+                    <button class="phone-app-icon" data-app="gm-compose">
+                        <div class="icon-bg" style="background: linear-gradient(135deg, #f59e0b, #d97706);">
+                            <i class="fa-solid fa-mask"></i>
+                        </div>
+                        <span>От НПС</span>
+                    </button>
+                    <button class="phone-app-icon" data-app="npc-inbox">
+                        <div class="icon-bg" style="background: linear-gradient(135deg, #10b981, #059669);">
+                            <i class="fa-solid fa-inbox"></i>
+                        </div>
+                        <span>Ответы НПС</span>
+                    </button>
+                    ` : ''}
                 </div>
             </div>
         `;
+    }
+
+    /**
+     * Экран "Отправить от НПС" — явный выбор НПС + явный выбор игрока-получателя.
+     * В отличие от строки "Отправить от" внутри чата, здесь не нужно переключать
+     * Панель Мастера на телефон игрока — получатель выбирается напрямую из списка,
+     * поэтому спутать/промахнуться мимо адресата невозможно.
+     */
+    private _getGmComposeHTML(owner: PhoneOwner): string {
+        const globalNPCs = ChatStore.getGlobalNPCList();
+        const players = ActorService.getPlayerActors();
+
+        if (globalNPCs.length === 0) {
+            return `
+                <div class="gm-compose-screen" style="padding: 16px;">
+                    <div class="app-header" style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+                        <button id="back-to-home-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                        <h3 style="margin: 0; font-size: 14px;">Отправить от НПС</h3>
+                    </div>
+                    <p style="color: #aaa; font-size: 12px;">Пока нет ни одного зарегистрированного НПС. Добавьте контакт с галочкой "Это НПС" в Контактах — он появится здесь.</p>
+                </div>
+            `;
+        }
+
+        if (players.length === 0) {
+            return `
+                <div class="gm-compose-screen" style="padding: 16px;">
+                    <div class="app-header" style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+                        <button id="back-to-home-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                        <h3 style="margin: 0; font-size: 14px;">Отправить от НПС</h3>
+                    </div>
+                    <p style="color: #aaa; font-size: 12px;">Не найдено ни одного персонажа игрока (hasPlayerOwner). Проверьте, что персонажи назначены игрокам.</p>
+                </div>
+            `;
+        }
+
+        return `
+            <div class="gm-compose-screen" style="padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+                <div class="app-header" style="display: flex; align-items: center; gap: 10px;">
+                    <button id="back-to-home-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                    <h3 style="margin: 0; font-size: 14px;">Отправить от НПС</h3>
+                </div>
+
+                <label style="font-size: 11px; color: #aaa;">От лица кого:</label>
+                <select id="gm-compose-npc" style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px;">
+                    ${globalNPCs.map((npc: any) => `<option value="${npc.id}">${npc.name} (${npc.phone || 'без №'})</option>`).join('')}
+                </select>
+
+                <label style="font-size: 11px; color: #aaa;">Кому (игрок):</label>
+                <select id="gm-compose-target" style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px;">
+                    ${players.map((p: any) => `<option value="${p.id}">${p.name}</option>`).join('')}
+                </select>
+
+                <label style="font-size: 11px; color: #aaa;">Сообщение:</label>
+                <textarea id="gm-compose-text" rows="4" placeholder="Текст сообщения..." style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px; resize: none; font-family: inherit;"></textarea>
+
+                <button id="gm-compose-send-btn" style="background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px; font-size: 13px; cursor: pointer;">
+                    <i class="fa-solid fa-paper-plane"></i> Отправить
+                </button>
+            </div>
+        `;
+    }
+
+    /**
+     * Экран "Ответы НПС" — собирает переписки всех игроков с безактёрными НПС Мастера.
+     * Для этого не нужно никаких особых прав: Мастер и так может прочитать данные
+     * любого актёра, поэтому это просто чтение "напрямую", без пересылок и общих флагов.
+     */
+    private _getNpcInboxListHTML(): string {
+        const players = ActorService.getPlayerActors();
+        const npcs = ChatStore.getGlobalNPCList();
+
+        const threads: Array<{ playerActorId: string; playerName: string; npc: any; contact: Contact }> = [];
+
+        for (const player of players) {
+            const data = ChatStore.getActorData(player.id);
+            for (const npc of npcs) {
+                const contact = data.contacts.find(c => c.phone === npc.phone);
+                if (contact) {
+                    threads.push({ playerActorId: player.id, playerName: player.name, npc, contact });
+                }
+            }
+        }
+
+        const items = threads.map(t => `
+            <div class="npc-inbox-item" data-player-id="${t.playerActorId}" data-npc-id="${t.npc.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
+                <img src="${t.npc.avatar}" alt="${t.npc.name}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
+                <div style="flex: 1; overflow: hidden;">
+                    <span style="font-weight: 600; color: #fff; font-size: 13px;">${t.playerName} ↔ ${t.npc.name}</span>
+                    <p style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${t.contact.lastMessage || 'Нет сообщений'}</p>
+                </div>
+            </div>
+        `).join('');
+
+        return `
+            <div class="npc-inbox-screen">
+                <div class="app-header" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px;">
+                    <button id="back-to-home-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                    <h3 style="margin: 0; font-size: 14px;">Ответы НПС</h3>
+                </div>
+                <div class="npc-inbox-list">
+                    ${items || '<p style="color: #888; font-size: 12px; padding: 16px;">Пока никто из игроков не писал вашим НПС.</p>'}
+                </div>
+            </div>
+        `;
+    }
+
+    /** Конкретная переписка "игрок ↔ НПС", открытая из "Ответы НПС" */
+    private _getNpcInboxThreadHTML(playerActorId: string, npcId: string): string {
+        const npc = ChatStore.getGlobalNPCList().find((n: any) => n.id === npcId);
+        const player = ActorService.getPlayerActors().find(p => p.id === playerActorId);
+        const data = ChatStore.getActorData(playerActorId);
+        const contact = npc ? data.contacts.find(c => c.phone === npc.phone) : undefined;
+        const messages = contact ? (data.messages[contact.id] || []) : [];
+
+        // Смотрим на переписку с точки зрения Мастера: то, что игрок отправил (isIncoming: false
+        // в его данных) — это ЧУЖАЯ реплика для нас, показываем слева. То, что НПС когда-то уже
+        // ответил (isIncoming: true) — это НАША реплика, показываем справа. То есть стороны
+        // визуально зеркалятся относительно того, как их видит сам игрок — это ожидаемо и верно.
+        const messagesHTML = messages.map(m => `
+            <div class="message-bubble ${m.isIncoming ? 'outgoing' : 'incoming'}" style="max-width: 75%; margin: 4px 8px; padding: 6px 10px; border-radius: 12px; font-size: 12px; ${m.isIncoming ? 'align-self: flex-end; background: #2563eb; color: #fff;' : 'align-self: flex-start; background: #27272a; color: #fff;'}">
+                ${m.text}
+                <div style="font-size: 9px; opacity: 0.6; margin-top: 2px;">${m.timestamp}</div>
+            </div>
+        `).join('');
+
+        return `
+            <div class="chat-conversation" style="display: flex; flex-direction: column; height: 100%;">
+                <div class="app-header" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px;">
+                    <button id="back-to-npc-inbox-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
+                    <h3 style="margin: 0; font-size: 14px;">${player?.name || '?'} ↔ ${npc?.name || '?'}</h3>
+                </div>
+                <div class="messages-container" id="messages-container" style="flex: 1; display: flex; flex-direction: column; overflow-y: auto; padding: 8px 0;">
+                    ${messagesHTML}
+                </div>
+                <div class="chat-input-bar" style="display: flex; gap: 8px; padding: 8px;">
+                    <input type="text" id="npc-inbox-input" placeholder="Ответить как ${npc?.name || 'НПС'}..." autocomplete="off" style="flex: 1; background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 18px; padding: 6px 12px; font-size: 12px;">
+                    <button id="npc-inbox-send-btn" style="background: #2563eb; border: none; color: #fff; border-radius: 50%; width: 32px; height: 32px;"><i class="fa-solid fa-paper-plane"></i></button>
+                </div>
+            </div>
+        `;
+    }
+
+    private async _handleNpcInboxSend(playerActorId: string, npcId: string): Promise<void> {
+        const npc = ChatStore.getGlobalNPCList().find((n: any) => n.id === npcId);
+        const input = document.getElementById("npc-inbox-input") as HTMLInputElement | null;
+        if (!npc || !input || !input.value.trim()) return;
+
+        const text = input.value.trim();
+        input.value = "";
+
+        // ГМ всегда может писать напрямую в данные любого актёра — это простая прямая запись,
+        // без пересылок и общих флагов, поэтому она не зависит от того, какие права выданы игрокам
+        await ChatStore.sendNPCMessage(playerActorId, npc.id, npc.name, text, npc.avatar, npc.phone);
+
+        (game as any).socket.emit(`module.${ChatStore.MODULE_ID}`, {
+            type: "NEW_MESSAGE",
+            payload: { targetActorId: playerActorId, senderName: npc.name, text }
+        });
+
+        this._updateScreen(this._getNpcInboxThreadHTML(playerActorId, npcId));
     }
 
     private _getSettingsHTML(owner: PhoneOwner): string {
@@ -185,6 +401,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     </div>
                     <p class="chat-last-msg" style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${c.lastMessage || 'Нет сообщений'}</p>
                 </div>
+                ${c.unreadCount ? `<span class="unread-badge" style="background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; min-width: 18px; height: 18px; border-radius: 9px; display: flex; align-items: center; justify-content: center; padding: 0 5px;">${c.unreadCount}</span>` : ''}
             </div>
         `).join("");
 
@@ -315,7 +532,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const messages = actorData.messages[contact.id] || [];
 
         let gmSenderBar = '';
-        if ((game as any).user?.isGM) {
+        const isDeliberateAdminView = ActorService.getGMSelectedActorId() === owner.actorId;
+        if ((game as any).user?.isGM && isDeliberateAdminView) {
             const globalNPCs = ChatStore.getGlobalNPCList();
             gmSenderBar = `
                 <div class="gm-sender-bar" style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #111; border-top: 1px solid rgba(255,255,255,0.1);">
@@ -324,7 +542,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     </label>
                     <select id="gm-sender-select" style="flex: 1; background: #222; color: #fff; border: 1px solid #444; font-size: 11px; border-radius: 4px; padding: 3px 6px;">
                         <option value="owner">${owner.name} (Владелец)</option>
-                        ${globalNPCs.map((npc: { id: any; name: any; phone: any; }) => `<option value="${npc.id}">${npc.name} (${npc.phone || 'без №'})</option>`).join('')}
+                        ${globalNPCs.map((npc: any) => `<option value="${npc.id}">${npc.name} (${npc.phone || 'без №'})</option>`).join('')}
                     </select>
                 </div>
             `;
@@ -389,6 +607,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     private _attachEventListeners(html: HTMLElement): void {
         html.querySelector('#phone-home-btn')?.addEventListener('click', () => {
             this.currentContactId = null;
+            this.npcInboxContext = null;
+            this.currentScreen = 'home';
             const owner = ActorService.getCurrentOwner();
             if (owner) this._updateScreen(this._getHomeScreenHTML(owner));
         });
@@ -401,17 +621,65 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             const appBtn = target.closest('.phone-app-icon') as HTMLElement;
             if (appBtn) {
                 const appType = appBtn.dataset.app;
+                this.currentContactId = null;
+                this.npcInboxContext = null;
                 if (appType === 'messenger') {
+                    this.currentScreen = 'messenger';
                     this._updateScreen(this._getMessengerListHTML(owner));
                 } else if (appType === 'contacts') {
+                    this.currentScreen = 'contacts';
                     this._updateScreen(this._getContactsListHTML(owner));
                 } else if (appType === 'settings') {
+                    this.currentScreen = 'settings';
                     this._updateScreen(this._getSettingsHTML(owner));
+                } else if (appType === 'gm-compose') {
+                    this.currentScreen = 'gm-compose';
+                    this._updateScreen(this._getGmComposeHTML(owner));
+                } else if (appType === 'npc-inbox') {
+                    this.currentScreen = 'npc-inbox';
+                    this._updateScreen(this._getNpcInboxListHTML());
                 }
                 return;
             }
 
+            if (target.closest('#back-to-home-btn')) {
+                this.npcInboxContext = null;
+                this.currentContactId = null;
+                this.currentScreen = 'home';
+                this._updateScreen(this._getHomeScreenHTML(owner));
+                return;
+            }
+
+            if (target.closest('#back-to-npc-inbox-btn')) {
+                this.npcInboxContext = null;
+                this.currentScreen = 'npc-inbox';
+                this._updateScreen(this._getNpcInboxListHTML());
+                return;
+            }
+
+            const npcInboxItem = target.closest('.npc-inbox-item') as HTMLElement;
+            if (npcInboxItem) {
+                const playerActorId = npcInboxItem.dataset.playerId;
+                const npcId = npcInboxItem.dataset.npcId;
+                if (playerActorId && npcId) {
+                    this.npcInboxContext = { playerActorId, npcId };
+                    this._updateScreen(this._getNpcInboxThreadHTML(playerActorId, npcId));
+                }
+                return;
+            }
+
+            if (target.closest('#npc-inbox-send-btn') && this.npcInboxContext) {
+                await this._handleNpcInboxSend(this.npcInboxContext.playerActorId, this.npcInboxContext.npcId);
+                return;
+            }
+
+            if (target.closest('#gm-compose-send-btn')) {
+                await this._handleGmComposeSend(owner);
+                return;
+            }
+
             if (target.closest('#open-import-contact-btn')) {
+                this.currentScreen = 'contacts';
                 this._updateScreen(this._getImportContactHTML(owner));
                 return;
             }
@@ -425,17 +693,20 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     // Важно: передаём настоящий номер актёра, а не даём ChatStore сгенерировать случайный —
                     // иначе доставка сообщений этому контакту не будет находить настоящего адресата.
                     await ChatStore.addContact(owner.actorId, name, avatar, phone);
+                    this.currentScreen = 'contacts';
                     this._updateScreen(this._getContactsListHTML(owner));
                 }
                 return;
             }
 
             if (target.closest('#open-add-contact-btn')) {
+                this.currentScreen = 'contacts';
                 this._updateScreen(this._getAddContactFormHTML());
                 return;
             }
 
             if (target.closest('#back-to-contacts-btn')) {
+                this.currentScreen = 'contacts';
                 this._updateScreen(this._getContactsListHTML(owner));
                 return;
             }
@@ -450,9 +721,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 const contactId = startChatBtn.dataset.contactId;
                 if (contactId) {
                     this.currentContactId = contactId;
+                    this.currentScreen = 'messenger';
                     const actorData = ChatStore.getActorData(owner.actorId);
                     const contact = actorData.contacts.find(c => c.id === contactId);
                     if (contact) {
+                        if (contact.unreadCount) {
+                            contact.unreadCount = 0;
+                            await ChatStore.saveActorData(owner.actorId, actorData);
+                        }
                         this._updateScreen(this._getChatConversationHTML(owner, contact));
                         this._scrollToBottom();
                     }
@@ -465,9 +741,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 const contactId = chatItem.dataset.contactId;
                 if (contactId) {
                     this.currentContactId = contactId;
+                    this.currentScreen = 'messenger';
                     const actorData = ChatStore.getActorData(owner.actorId);
                     const contact = actorData.contacts.find(c => c.id === contactId);
                     if (contact) {
+                        if (contact.unreadCount) {
+                            contact.unreadCount = 0;
+                            await ChatStore.saveActorData(owner.actorId, actorData);
+                        }
                         this._updateScreen(this._getChatConversationHTML(owner, contact));
                         this._scrollToBottom();
                     }
@@ -477,6 +758,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
             if (target.closest('#back-to-chats-btn')) {
                 this.currentContactId = null;
+                this.currentScreen = 'messenger';
                 this._updateScreen(this._getMessengerListHTML(owner));
                 return;
             }
@@ -537,6 +819,33 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         });
     }
 
+    private async _handleGmComposeSend(owner: PhoneOwner): Promise<void> {
+        const npcSelect = document.getElementById("gm-compose-npc") as HTMLSelectElement | null;
+        const targetSelect = document.getElementById("gm-compose-target") as HTMLSelectElement | null;
+        const textArea = document.getElementById("gm-compose-text") as HTMLTextAreaElement | null;
+
+        if (!npcSelect || !targetSelect || !textArea || !textArea.value.trim()) {
+            ui.notifications?.warn("Заполните сообщение перед отправкой!");
+            return;
+        }
+
+        const npc = ChatStore.getGlobalNPCList().find((n: any) => n.id === npcSelect.value);
+        const targetActorId = targetSelect.value;
+        const text = textArea.value.trim();
+
+        if (!npc || !targetActorId) return;
+
+        await ChatStore.sendNPCMessage(targetActorId, npc.id, npc.name, text, npc.avatar, npc.phone);
+
+        (game as any).socket.emit(`module.${ChatStore.MODULE_ID}`, {
+            type: "NEW_MESSAGE",
+            payload: { targetActorId, senderName: npc.name, text }
+        });
+
+        ui.notifications?.info(`📱 Сообщение от "${npc.name}" отправлено!`);
+        textArea.value = "";
+    }
+
     private async _handleAddContactSave(owner: PhoneOwner): Promise<void> {
         const nameInput = document.getElementById('new-contact-name') as HTMLInputElement;
         const phoneInput = document.getElementById('new-contact-phone') as HTMLInputElement;
@@ -550,7 +859,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         }
 
         const name = nameInput.value.trim();
-        const phone = phoneInput?.value.trim();
+        let phone = phoneInput?.value.trim();
         const avatar = avatarInput?.value.trim() || "icons/svg/mystery-man.svg";
         const note = noteInput?.value.trim();
         const isNPC = isNpcCheckbox ? isNpcCheckbox.checked : false;
@@ -562,6 +871,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             (ui as any).notifications?.info(`Контакт "${name}" уже есть в списке!`);
             this._updateScreen(this._getContactsListHTML(owner));
             return;
+        }
+
+        // ВАЖНО: если это НПС и номер не введён вручную — генерируем ОДИН номер здесь
+        // и используем именно его и в локальном контакте, и в глобальном справочнике НПС.
+        // Раньше addContact и registerNPC каждый генерировал СВОЙ случайный номер по отдельности,
+        // из-за чего они не совпадали и доставка сообщений этому НПС не работала.
+        if (isNPC && !phone) {
+            phone = `555-${Math.floor(1000 + Math.random() * 9000)}`;
         }
 
         await ChatStore.addContact(owner.actorId, name, avatar, phone, isNPC, note);
@@ -596,32 +913,45 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const senderSelect = document.getElementById("gm-sender-select") as HTMLSelectElement | null;
         const senderMode = senderSelect ? senderSelect.value : "owner";
 
-        let fromIdentity: { phone: string; name: string; avatar: string };
-
         if ((game as any).user?.isGM && senderMode !== "owner") {
             const npc = ChatStore.getGlobalNPCList().find((n: any) => n.id === senderMode);
             if (!npc) return;
-            fromIdentity = { phone: npc.phone, name: npc.name, avatar: npc.avatar };
+
+            // Это всегда значит: ГМ явно смотрит телефон конкретного игрока (через Панель
+            // Мастера) и вписывает реплику НПС прямо туда — сообщение адресовано владельцу
+            // этого телефона напрямую.
+            await ChatStore.sendNPCMessage(owner.actorId, npc.id, npc.name, text, npc.avatar, npc.phone);
+
+            (game as any).socket.emit(`module.${ChatStore.MODULE_ID}`, {
+                type: "NEW_MESSAGE",
+                payload: { targetActorId: owner.actorId, senderName: npc.name, text }
+            });
         } else {
-            fromIdentity = { phone: owner.phone, name: owner.name, avatar: owner.avatar };
-        }
+            // Обычная отправка от текущего владельца телефона своему собеседнику
+            await ChatStore.sendMessage(owner.actorId, contact.id, text, false);
 
-        // 1. Кладём сообщение в диалог, который сейчас открыт (что видит отправитель у себя на экране)
-        await ChatStore.sendMessage(owner.actorId, contact.id, text, false);
+            if (contact.phone) {
+                const fromIdentity = { phone: owner.phone, name: owner.name, avatar: owner.avatar };
+                const delivery = await ChatStore.deliverMessage(fromIdentity, contact.phone, text);
 
-        // 2. Доставляем настоящему адресату СТРОГО по номеру телефона контакта, а не по имени
-        if (contact.phone) {
-            const delivery = await ChatStore.deliverMessage(fromIdentity, contact.phone, text);
-            if (delivery.delivered && delivery.targetId) {
-                (game as any).socket.emit(`module.${ChatStore.MODULE_ID}`, {
-                    type: "NEW_MESSAGE",
-                    payload: { targetActorId: delivery.targetId, senderName: fromIdentity.name, text }
-                });
-            } else if (!delivery.delivered) {
-                ui.notifications?.warn(`Не удалось найти владельца номера ${contact.phone} — сообщение не доставлено.`);
+                if (delivery.delivered && delivery.targetId) {
+                    // Доставлено настоящему актёру (другому игроку) — уведомляем его
+                    (game as any).socket.emit(`module.${ChatStore.MODULE_ID}`, {
+                        type: "NEW_MESSAGE",
+                        payload: { targetActorId: delivery.targetId, senderName: owner.name, text }
+                    });
+                } else if (!delivery.delivered) {
+                    ui.notifications?.warn(
+                        `Сообщение отправлено локально, но получатель (${contact.phone}) не найден или недоступен. ` +
+                        `Проверьте, что у вас есть право видеть персонажа получателя (Настроить владение → минимум "Ограниченный").`
+                    );
+                }
+                // delivery.delivered === true && !delivery.targetId — это переписка с безактёрным
+                // НПС Мастера. Ничего доставлять не нужно: сообщение уже сохранено локально выше,
+                // и Мастер увидит его через "Ответы НПС" — уведомление туда уже ушло отдельно.
+            } else {
+                ui.notifications?.warn("У этого контакта не указан номер телефона — сообщение сохранено только у вас.");
             }
-        } else {
-            ui.notifications?.warn("У этого контакта не указан номер телефона — сообщение сохранено только у вас.");
         }
 
         this._updateScreen(this._getChatConversationHTML(owner, contact));

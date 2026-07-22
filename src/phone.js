@@ -47,6 +47,22 @@ Hooks.once("init", () => {
     };
 });
 Hooks.once("ready", () => {
+    // Как только загрузился клиент Мастера — заранее закрепляем номера за всеми
+    // персonажами игроков (у ГМа есть право редактировать любого актёра, поэтому
+    // номер точно сохранится). Это устраняет ситуацию, когда игрок импортирует
+    // контакт ДО того, как у того актёра появился постоянный номер — в этом случае
+    // номер генерировался "на лету", не сохранялся, и при следующем обращении
+    // получался уже другим.
+    if (game.user?.isGM) {
+        const actors = game.actors?.contents || [];
+        for (const actor of actors) {
+            if (actor?.hasPlayerOwner && typeof actor.getFlag === "function") {
+                if (!actor.getFlag(ChatStore.MODULE_ID, "phoneNumber")) {
+                    ActorService.getPhoneNumber(actor);
+                }
+            }
+        }
+    }
     // Слушатель событий сокета
     game.socket.on(`module.${ChatStore.MODULE_ID}`, async (message) => {
         if (message.type === "NEW_MESSAGE") {
@@ -60,6 +76,14 @@ Hooks.once("ready", () => {
                 if (phoneApp) {
                     phoneApp.render(false);
                 }
+            }
+        }
+        if (message.type === "NPC_INBOX_NOTIFY" && game.user?.isGM) {
+            const { npcName, playerName, text } = message.payload;
+            ui.notifications?.info(`📱 ${playerName} → ${npcName}: ${text}`);
+            const phoneApp = Object.values(ui.windows).find(w => w instanceof PhoneApp);
+            if (phoneApp) {
+                phoneApp.render(false);
             }
         }
     });

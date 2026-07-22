@@ -25,6 +25,7 @@ export interface Contact {
     lastMessage?: string;// Последнее сообщение для превью
     actorId?: string;    // ID актера в Foundry
     lastLocation?: LocationData; // Последнее известное гео контакта
+    unreadCount?: number; // Сколько непрочитанных сообщений в этом чате
 }
 
 export interface ActorPhoneData {
@@ -46,7 +47,7 @@ export class ChatStore {
     public static readonly FLAG_KEY = "phoneData";
 
     /** Ключ флага для отдельного, не привязанного к актёру хранилища ГМа (режим "gm-admin") */
-    private static readonly GM_ADMIN_FLAG_KEY = "gmAdminPhoneData";
+    public static readonly GM_ADMIN_FLAG_KEY = "gmAdminPhoneData";
 
     /** Данные по умолчанию для новых актеров */
     private static get defaultData(): ActorPhoneData {
@@ -211,54 +212,26 @@ export class ChatStore {
 
             inboxContact.lastMessage = previewText;
             if (location) inboxContact.lastLocation = location;
+            inboxContact.unreadCount = (inboxContact.unreadCount || 0) + 1;
 
             await this.saveActorData(target.actorId, targetData);
             return { delivered: true, targetId: target.actorId };
         }
 
         // Случай 2: получатель — "виртуальный" НПС Мастера без Актёра.
-        // Складываем в личный инбокс Мастера, отдельной веткой на пару (отправитель + этот НПС).
+        // Тут НЕ нужно никуда ничего "доставлять" — сообщение уже надёжно лежит
+        // в собственных данных игрока (это его локальная переписка с этим контактом,
+        // она сохранилась, когда игрок писал — он ведь владелец своего актёра).
+        // Мастер видит все такие переписки через отдельный экран "Ответы НПС",
+        // который сам собирает их у всех игроков (для этого Мастеру не нужно
+        // никаких особых прав — он и так может читать любого актёра).
+        // Тут только отправляем всплывающее уведомление, если Мастер сейчас онлайн.
         if (target.npcId) {
-            const gmData = this.getActorData("gm-admin");
-            const threadId = `npc-${target.npcId}__${from.phone}`;
-            let thread = gmData.contacts.find(c => c.id === threadId);
-
-            if (!thread) {
-                thread = {
-                    id: threadId,
-                    name: `${from.name} → ${target.name}`,
-                    phone: from.phone,
-                    avatar: from.avatar,
-                    isNPC: false,
-                    note: `Переписка от лица НПС "${target.name}"`,
-                    lastMessage: ""
-                };
-                gmData.contacts.push(thread);
-            }
-
-            if (!gmData.messages[threadId]) {
-                gmData.messages[threadId] = [];
-            }
-
-            const now = new Date();
-            const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
-
-            gmData.messages[threadId].push({
-                id: `msg-${Date.now()}`,
-                senderId: from.phone,
-                senderName: from.name,
-                text: text.trim(),
-                timestamp: timeStr,
-                isIncoming: true,
-                location
+            (game as any).socket.emit(`module.${this.MODULE_ID}`, {
+                type: "NPC_INBOX_NOTIFY",
+                payload: { npcName: target.name, playerName: from.name, text }
             });
-
-            thread.lastMessage = previewText;
-            if (location) thread.lastLocation = location;
-
-            await this.saveActorData("gm-admin", gmData);
-            return { delivered: true, targetId: "gm-admin" };
+            return { delivered: true };
         }
 
         return { delivered: false };
@@ -266,10 +239,12 @@ export class ChatStore {
 
     /** Получить данные смартфона прямо из флагов Актера (или из флага ГМа для режима "gm-admin") */
     public static getActorData(actorId: string): ActorPhoneData {
-        // Режим "Панель Мастера" без выбранного токена — своё отдельное хранилище во флаге пользователя
+        // Режим "Панель Мастера" без выбранного токена — своё отдельное хранилище во флаге
+        // пользователя-ГМа. Этот режим используется только самим Мастером, поэтому пересылка
+        // тут не нужна — читаем сразу из флага пользователя с ролью ГМа.
         if (actorId === "gm-admin") {
-            const user = (game as any).user;
-            const flagsData = user?.getFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY) as ActorPhoneData | undefined;
+            const gmUser = (game as any).users?.find((u: any) => u.isGM);
+            const flagsData = gmUser?.getFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY) as ActorPhoneData | undefined;
             return flagsData ? foundry.utils.deepClone(flagsData) : this.emptyData;
         }
 
@@ -283,12 +258,11 @@ export class ChatStore {
     /** Сохранить данные смартфона в флаг Актера (или в флаг ГМа для режима "gm-admin") */
     public static async saveActorData(actorId: string, data: ActorPhoneData): Promise<void> {
         if (actorId === "gm-admin") {
+            // Этот режим существует только для самого Мастера — пишем прямо в его флаг
             const user = (game as any).user;
-            if (!user) {
-                console.error("Phone Module | Не удалось сохранить данные Панели Мастера: нет активного пользователя");
-                return;
+            if (user?.isGM) {
+                await user.setFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY, data);
             }
-            await user.setFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY, data);
             return;
         }
 
@@ -391,12 +365,14 @@ export class ChatStore {
                 avatar: avatar,
                 isNPC: true,
                 lastMessage: previewText,
-                lastLocation: location
+                lastLocation: location,
+                unreadCount: 1
             };
             actorData.contacts.push(contact);
         } else {
             contact.lastMessage = previewText;
             if (location) contact.lastLocation = location;
+            contact.unreadCount = (contact.unreadCount || 0) + 1;
         }
 
         if (!actorData.messages[contact.id]) {
