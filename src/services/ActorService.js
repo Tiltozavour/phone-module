@@ -154,15 +154,26 @@ export class ActorService {
         const uniqueActorsMap = new Map();
         for (const token of tokens) {
             const actor = token.actor;
-            if (actor && actor.id !== currentOwnerId) {
-                if (!uniqueActorsMap.has(actor.id)) {
-                    uniqueActorsMap.set(actor.id, {
-                        id: actor.id,
-                        name: actor.name,
-                        avatar: actor.img || "icons/svg/mystery-man.svg",
-                        phone: this.getPhoneNumber(actor)
-                    });
-                }
+            if (!actor)
+                continue;
+            // Если у актёра есть привязанная прокладка — номер телефона нужно брать именно с
+            // неё (там он и хранится), а не генерировать/читать с самого актёра — иначе номер
+            // не совпадёт с тем, что реально используется для доставки сообщений.
+            const proxyId = this.getPhoneProxyActorId(actor);
+            const proxyActor = proxyId ? game.actors?.get(proxyId) : null;
+            const storageActor = proxyActor || actor;
+            // Сравниваем именно с тем актёром, где физически хранятся данные (совпадает с
+            // owner.actorId, который тоже уже учитывает прокладку) — иначе при использовании
+            // прокладки можно было бы "импортировать самого себя".
+            if (storageActor.id === currentOwnerId)
+                continue;
+            if (!uniqueActorsMap.has(actor.id)) {
+                uniqueActorsMap.set(actor.id, {
+                    id: actor.id,
+                    name: actor.name,
+                    avatar: actor.img || "icons/svg/mystery-man.svg",
+                    phone: this.getPhoneNumber(storageActor)
+                });
             }
         }
         return Array.from(uniqueActorsMap.values());

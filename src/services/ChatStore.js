@@ -3,6 +3,19 @@ export class ChatStore {
     static FLAG_KEY = "phoneData";
     /** Ключ флага для отдельного, не привязанного к актёру хранилища ГМа (режим "gm-admin") */
     static GM_ADMIN_FLAG_KEY = "gmAdminPhoneData";
+    /** Генерирует номер в том же формате, что и у настоящих актёров: +1 (x-x-x) xxxx-xxx */
+    static generateFormattedPhone() {
+        const rand = () => Math.floor(Math.random() * 10);
+        return `+1 (${rand()}-${rand()}-${rand()}) ${rand()}${rand()}${rand()}${rand()}-${rand()}${rand()}${rand()}`;
+    }
+    /**
+     * Приводит номер телефона к "голым цифрам" для сравнения — так "+1 (2-3-4) 5678-901"
+     * и "12345678901" считаются одним и тем же номером. Без этого игрок, введший номер
+     * вручную не в том формате, что был показан, просто не найдётся при доставке.
+     */
+    static normalizePhone(phone) {
+        return (phone || "").replace(/\D/g, "");
+    }
     /** Данные по умолчанию для новых актеров */
     static get defaultData() {
         return {
@@ -69,13 +82,14 @@ export class ChatStore {
     }
     /** Внутренний поиск настоящего Актёра по флагу с номером телефона */
     static findActorByPhoneNumber(phone) {
-        const globalActor = game.actors?.contents.find((a) => typeof a.getFlag === "function" && a.getFlag(this.MODULE_ID, "phoneNumber") === phone);
+        const target = this.normalizePhone(phone);
+        const globalActor = game.actors?.contents.find((a) => typeof a.getFlag === "function" && this.normalizePhone(a.getFlag(this.MODULE_ID, "phoneNumber")) === target);
         if (globalActor)
             return globalActor;
         const tokens = canvas?.tokens?.placeables || [];
         for (const token of tokens) {
             const tokenActor = token.actor;
-            if (tokenActor && typeof tokenActor.getFlag === "function" && tokenActor.getFlag(this.MODULE_ID, "phoneNumber") === phone) {
+            if (tokenActor && typeof tokenActor.getFlag === "function" && this.normalizePhone(tokenActor.getFlag(this.MODULE_ID, "phoneNumber")) === target) {
                 return tokenActor;
             }
         }
@@ -89,7 +103,8 @@ export class ChatStore {
     static resolveIdentityByPhone(phone) {
         if (!phone)
             return null;
-        const npc = this.getGlobalNPCList().find((n) => n.phone === phone);
+        const target = this.normalizePhone(phone);
+        const npc = this.getGlobalNPCList().find((n) => this.normalizePhone(n.phone) === target);
         if (npc) {
             return { phone: npc.phone, name: npc.name, avatar: npc.avatar, npcId: npc.id };
         }
@@ -116,7 +131,7 @@ export class ChatStore {
         // Случай 1: получатель — настоящий Актёр (игрок или НПС-документ)
         if (target.actorId) {
             const targetData = this.getActorData(target.actorId);
-            let inboxContact = targetData.contacts.find(c => c.phone === from.phone);
+            let inboxContact = targetData.contacts.find(c => this.normalizePhone(c.phone) === this.normalizePhone(from.phone));
             if (!inboxContact) {
                 inboxContact = {
                     id: `contact-${from.phone}`,
@@ -248,13 +263,13 @@ export class ChatStore {
             return;
         }
         const actorData = this.getActorData(targetActorId);
-        let contact = actorData.contacts.find(c => c.id === senderId || (senderPhone && c.phone === senderPhone));
+        let contact = actorData.contacts.find(c => c.id === senderId || (senderPhone && this.normalizePhone(c.phone) === this.normalizePhone(senderPhone)));
         const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
         if (!contact) {
             contact = {
                 id: senderId,
                 name: senderName,
-                phone: senderPhone || `555-${Math.floor(1000 + Math.random() * 9000)}`,
+                phone: senderPhone || this.generateFormattedPhone(),
                 avatar: avatar,
                 isNPC: true,
                 lastMessage: previewText,
@@ -300,7 +315,7 @@ export class ChatStore {
         }
         const generatedPhone = phone && phone.trim()
             ? phone.trim()
-            : `555-${Math.floor(1000 + Math.random() * 9000)}`;
+            : this.generateFormattedPhone();
         actorData.contacts.push({
             id: `contact-${Date.now()}`,
             name: name.trim(),
@@ -340,7 +355,7 @@ export class ChatStore {
             id: `npc-${Date.now()}`,
             name: name,
             avatar: avatar,
-            phone: phone || `555-${Math.floor(1000 + Math.random() * 9000)}`,
+            phone: phone || this.generateFormattedPhone(),
             isNPC: true
         });
         await gm.setFlag(this.MODULE_ID, "globalNPCs", npcs);

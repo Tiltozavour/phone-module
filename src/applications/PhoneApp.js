@@ -30,44 +30,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             `;
             return phoneContainer;
         }
-        let screenContent;
-        if (this.currentContactId) {
-            const actorData = ChatStore.getActorData(owner.actorId);
-            const contact = actorData.contacts.find(c => c.id === this.currentContactId);
-            if (contact) {
-                if (contact.unreadCount) {
-                    contact.unreadCount = 0;
-                    await ChatStore.saveActorData(owner.actorId, actorData);
-                }
-                screenContent = this._getChatConversationHTML(owner, contact);
-            }
-            else {
-                screenContent = this._getHomeScreenHTML(owner);
-            }
-        }
-        else if (this.npcInboxContext) {
-            screenContent = this._getNpcInboxThreadHTML(this.npcInboxContext.playerActorId, this.npcInboxContext.npcId);
-        }
-        else {
-            switch (this.currentScreen) {
-                case 'messenger':
-                    screenContent = this._getMessengerListHTML(owner);
-                    break;
-                case 'contacts':
-                    screenContent = this._getContactsListHTML(owner);
-                    break;
-                case 'settings':
-                    screenContent = this._getSettingsHTML(owner);
-                    break;
-                case 'gm-compose':
-                    screenContent = this._getGmComposeHTML(owner);
-                    break;
-                case 'npc-inbox':
-                    screenContent = this._getNpcInboxListHTML();
-                    break;
-                default: screenContent = this._getHomeScreenHTML(owner);
-            }
-        }
+        const screenContent = await this._computeCurrentScreenContent(owner);
         phoneContainer.innerHTML = `
             <div class="phone-status-bar">
                 <span class="phone-time">${this._getCurrentTime()}</span>
@@ -111,6 +74,49 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             screen.innerHTML = htmlContent;
         }
     }
+    /** Строит HTML для того экрана, который сейчас должен быть открыт (чат, инбокс НПС, список и т.д.) */
+    async _computeCurrentScreenContent(owner) {
+        if (this.currentContactId) {
+            const actorData = ChatStore.getActorData(owner.actorId);
+            const contact = actorData.contacts.find(c => c.id === this.currentContactId);
+            if (contact) {
+                if (contact.unreadCount) {
+                    contact.unreadCount = 0;
+                    await ChatStore.saveActorData(owner.actorId, actorData);
+                }
+                return this._getChatConversationHTML(owner, contact);
+            }
+            return this._getHomeScreenHTML(owner);
+        }
+        if (this.npcInboxContext) {
+            return this._getNpcInboxThreadHTML(this.npcInboxContext.playerActorId, this.npcInboxContext.npcId);
+        }
+        switch (this.currentScreen) {
+            case 'messenger': return this._getMessengerListHTML(owner);
+            case 'contacts': return this._getContactsListHTML(owner);
+            case 'settings': return this._getSettingsHTML(owner);
+            case 'gm-compose': return this._getGmComposeHTML(owner);
+            case 'npc-inbox': return this._getNpcInboxListHTML();
+            default: return this._getHomeScreenHTML(owner);
+        }
+    }
+    /**
+     * Лёгкое обновление уже открытого окна телефона — напрямую переписывает содержимое
+     * экрана, минуя стандартный цикл рендера Foundry (render()). Используется при получении
+     * сообщения по сокету: обычный render(false) не всегда надёжно обновляет уже открытое
+     * окно "на лету", а прямая перерисовка (как и при обычной навигации по приложению)
+     * работает стабильно.
+     */
+    async refreshCurrentScreen() {
+        const owner = ActorService.getCurrentOwner();
+        if (!owner)
+            return;
+        const content = await this._computeCurrentScreenContent(owner);
+        this._updateScreen(content);
+        if (this.currentContactId || this.npcInboxContext) {
+            this._scrollToBottom();
+        }
+    }
     _scrollToBottom() {
         const container = document.getElementById("messages-container");
         if (container) {
@@ -120,6 +126,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     _getHomeScreenHTML(owner) {
         const actorData = ChatStore.getActorData(owner.actorId);
         const totalUnread = actorData.contacts.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
+        const isGM = game.user?.isGM;
+        const pendingNpcReplies = isGM ? this._collectNpcThreads().filter(t => t.needsReply).length : 0;
         return `
             <div class="phone-home-screen">
                 <div class="phone-clock-widget">
@@ -164,9 +172,10 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                         </div>
                         <span>От НПС</span>
                     </button>
-                    <button class="phone-app-icon" data-app="npc-inbox">
+                    <button class="phone-app-icon" data-app="npc-inbox" style="position: relative;">
                         <div class="icon-bg" style="background: linear-gradient(135deg, #10b981, #059669);">
                             <i class="fa-solid fa-inbox"></i>
+                            ${pendingNpcReplies ? `<span class="unread-badge" style="position: absolute; top: -4px; right: -4px; background: #ef4444; color: #fff; font-size: 10px; font-weight: 700; min-width: 18px; height: 18px; border-radius: 9px; display: flex; align-items: center; justify-content: center; padding: 0 4px;">${pendingNpcReplies}</span>` : ''}
                         </div>
                         <span>Ответы НПС</span>
                     </button>
@@ -232,31 +241,42 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             </div>
         `;
     }
-    /**
-     * Экран "Ответы НПС" — собирает переписки всех игроков с безактёрными НПС Мастера.
-     * Для этого не нужно никаких особых прав: Мастер и так может прочитать данные
-     * любого актёра, поэтому это просто чтение "напрямую", без пересылок и общих флагов.
-     */
-    _getNpcInboxListHTML() {
+    /** Собирает все переписки "игрок ↔ безактёрный НПС" и отмечает, какие ждут ответа Мастера */
+    _collectNpcThreads() {
         const players = ActorService.getPlayerActors();
         const npcs = ChatStore.getGlobalNPCList();
         const threads = [];
         for (const player of players) {
             const data = ChatStore.getActorData(player.id);
             for (const npc of npcs) {
-                const contact = data.contacts.find(c => c.phone === npc.phone);
+                const contact = data.contacts.find(c => ChatStore.normalizePhone(c.phone) === ChatStore.normalizePhone(npc.phone));
                 if (contact) {
-                    threads.push({ playerActorId: player.id, playerName: player.name, npc, contact });
+                    const messages = data.messages[contact.id] || [];
+                    const lastMessage = messages[messages.length - 1];
+                    // Последнее сообщение отправил игрок (isIncoming: false в ЕГО данных) —
+                    // значит, Мастер ещё не ответил на него.
+                    const needsReply = !!lastMessage && !lastMessage.isIncoming;
+                    threads.push({ playerActorId: player.id, playerName: player.name, npc, contact, needsReply });
                 }
             }
         }
+        return threads;
+    }
+    /**
+     * Экран "Ответы НПС" — собирает переписки всех игроков с безактёрными НПС Мастера.
+     * Для этого не нужно никаких особых прав: Мастер и так может прочитать данные
+     * любого актёра, поэтому это просто чтение "напрямую", без пересылок и общих флагов.
+     */
+    _getNpcInboxListHTML() {
+        const threads = this._collectNpcThreads();
         const items = threads.map(t => `
-            <div class="npc-inbox-item" data-player-id="${t.playerActorId}" data-npc-id="${t.npc.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
+            <div class="npc-inbox-item" data-player-id="${t.playerActorId}" data-npc-id="${t.npc.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; ${t.needsReply ? 'border-left: 3px solid #ef4444; background: rgba(239,68,68,0.08);' : ''}">
                 <img src="${t.npc.avatar}" alt="${t.npc.name}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
                 <div style="flex: 1; overflow: hidden;">
                     <span style="font-weight: 600; color: #fff; font-size: 13px;">${t.playerName} ↔ ${t.npc.name}</span>
                     <p style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${t.contact.lastMessage || 'Нет сообщений'}</p>
                 </div>
+                ${t.needsReply ? `<span class="unread-badge" style="background: #ef4444; color: #fff; font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 9px;">новое</span>` : ''}
             </div>
         `).join('');
         return `
@@ -276,7 +296,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const npc = ChatStore.getGlobalNPCList().find((n) => n.id === npcId);
         const player = ActorService.getPlayerActors().find(p => p.id === playerActorId);
         const data = ChatStore.getActorData(playerActorId);
-        const contact = npc ? data.contacts.find(c => c.phone === npc.phone) : undefined;
+        const contact = npc ? data.contacts.find(c => ChatStore.normalizePhone(c.phone) === ChatStore.normalizePhone(npc.phone)) : undefined;
         const messages = contact ? (data.messages[contact.id] || []) : [];
         // Смотрим на переписку с точки зрения Мастера: то, что игрок отправил (isIncoming: false
         // в его данных) — это ЧУЖАЯ реплика для нас, показываем слева. То, что НПС когда-то уже
@@ -889,7 +909,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         // Раньше addContact и registerNPC каждый генерировал СВОЙ случайный номер по отдельности,
         // из-за чего они не совпадали и доставка сообщений этому НПС не работала.
         if (isNPC && !phone) {
-            phone = `555-${Math.floor(1000 + Math.random() * 9000)}`;
+            phone = ActorService.generateFormattedPhone();
         }
         await ChatStore.addContact(owner.actorId, name, avatar, phone, isNPC, note);
         if (game.user?.isGM && isNPC) {

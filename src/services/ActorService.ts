@@ -216,7 +216,7 @@ export class ActorService {
     }
 
     /** Генерирует случайный номер по шаблону: +1 (x-x-x) xxxx-xxx */
-    private static generateFormattedPhone(): string {
+    public static generateFormattedPhone(): string {
         const rand = () => Math.floor(Math.random() * 10);
         return `+1 (${rand()}-${rand()}-${rand()}) ${rand()}${rand()}${rand()}${rand()}-${rand()}${rand()}${rand()}`;
     }
