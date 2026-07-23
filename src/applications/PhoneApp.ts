@@ -363,6 +363,27 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     <option value="">-- Мой телефон / Выделенный токен --</option>
                     ${playerActors.map(a => `<option value="${a.id}" ${a.id === currentSelectedId ? 'selected' : ''}>${a.name}</option>`).join('')}
                 </select>
+
+                <div style="font-size: 11px; color: #ccc; margin: 12px 6px 6px;">
+                    Привязка "актёра-прокладки" (данные телефона хранятся не на боевом листе,
+                    а на отдельном пустом актёре — удобно, если не хотите выдавать игрокам
+                    права на чужие листы персонажей):
+                </div>
+                <select id="proxy-link-character-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                    <option value="">-- Выберите персонажа --</option>
+                    ${playerActors.map(a => `<option value="${a.id}">${a.name}</option>`).join('')}
+                </select>
+                <select id="proxy-link-proxy-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                    <option value="">-- Без прокладки (использовать сам лист) --</option>
+                    ${ActorService.getAllActors().map(a => `<option value="${a.id}">${a.name}</option>`).join('')}
+                </select>
+                <button id="save-proxy-link-btn" style="width: 100%; background: #1e3a8a; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-link"></i> Сохранить привязку
+                </button>
+
+                <button id="reset-all-phone-data-btn" style="width: 100%; margin-top: 10px; background: #7f1d1d; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-trash"></i> Очистить все данные телефонов
+                </button>
             </div>
         ` : '';
 
@@ -532,7 +553,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const messages = actorData.messages[contact.id] || [];
 
         let gmSenderBar = '';
-        const isDeliberateAdminView = ActorService.getGMSelectedActorId() === owner.actorId;
+        const isDeliberateAdminView = (game as any).user?.isGM && ActorService.isCurrentOwnerFromDeliberateSelection();
         if ((game as any).user?.isGM && isDeliberateAdminView) {
             const globalNPCs = ChatStore.getGlobalNPCList();
             gmSenderBar = `
@@ -716,6 +737,41 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 return;
             }
 
+            if (target.closest('#save-proxy-link-btn')) {
+                const charSelect = document.getElementById('proxy-link-character-select') as HTMLSelectElement | null;
+                const proxySelect = document.getElementById('proxy-link-proxy-select') as HTMLSelectElement | null;
+
+                if (charSelect?.value) {
+                    await ActorService.setPhoneProxyActorId(charSelect.value, proxySelect?.value || null);
+                    ui.notifications?.info(
+                        proxySelect?.value
+                            ? "Привязка сохранена — телефон этого персонажа теперь хранится на прокладке."
+                            : "Привязка снята — телефон снова хранится на самом персонаже."
+                    );
+                } else {
+                    ui.notifications?.warn("Выберите персонажа для привязки!");
+                }
+                return;
+            }
+
+            if (target.closest('#reset-all-phone-data-btn')) {
+                const confirmed = await (Dialog as any).confirm({
+                    title: "Очистка данных телефона",
+                    content: "<p>Это удалит ВСЕ номера телефонов, контакты и переписку у всех актёров, " +
+                              "а также весь список НПС и вашу личную адресную книгу. Действие необратимо. Продолжить?</p>",
+                    yes: () => true,
+                    no: () => false,
+                    defaultYes: false
+                });
+
+                if (confirmed) {
+                    await this._handleResetAllData();
+                    const refreshedOwner = ActorService.getCurrentOwner();
+                    if (refreshedOwner) this._updateScreen(this._getSettingsHTML(refreshedOwner));
+                }
+                return;
+            }
+
             const startChatBtn = target.closest('.start-chat-btn') as HTMLElement;
             if (startChatBtn) {
                 const contactId = startChatBtn.dataset.contactId;
@@ -817,6 +873,43 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 }
             }
         });
+    }
+
+    private async _handleResetAllData(): Promise<void> {
+        let count = 0;
+
+        const actors = (game as any).actors?.contents || [];
+        for (const actor of actors) {
+            if (typeof actor.getFlag !== "function") continue;
+            if (actor.getFlag("phone-module", "phoneData") || actor.getFlag("phone-module", "phoneNumber")) {
+                await actor.unsetFlag("phone-module", "phoneData");
+                await actor.unsetFlag("phone-module", "phoneNumber");
+                count++;
+            }
+        }
+
+        const scenes = (game as any).scenes?.contents || [];
+        for (const scene of scenes) {
+            const tokens = scene.tokens?.contents || [];
+            for (const token of tokens) {
+                const tokenActor = token.actor;
+                if (tokenActor && typeof tokenActor.getFlag === "function") {
+                    if (tokenActor.getFlag("phone-module", "phoneData") || tokenActor.getFlag("phone-module", "phoneNumber")) {
+                        await tokenActor.unsetFlag("phone-module", "phoneData");
+                        await tokenActor.unsetFlag("phone-module", "phoneNumber");
+                        count++;
+                    }
+                }
+            }
+        }
+
+        const user = (game as any).user;
+        if (user) {
+            await user.unsetFlag("phone-module", "globalNPCs");
+            await user.unsetFlag("phone-module", "gmAdminPhoneData");
+        }
+
+        ui.notifications?.info(`Готово! Очищено актёров: ${count}. Список НПС и адресная книга ГМа сброшены.`);
     }
 
     private async _handleGmComposeSend(owner: PhoneOwner): Promise<void> {

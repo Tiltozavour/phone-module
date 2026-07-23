@@ -1,7 +1,7 @@
-var _ = Object.defineProperty;
-var $ = (m, o, t) => o in m ? _(m, o, { enumerable: !0, configurable: !0, writable: !0, value: t }) : m[o] = t;
-var v = (m, o, t) => $(m, typeof o != "symbol" ? o + "" : o, t);
-class u {
+var C = Object.defineProperty;
+var _ = (h, o, t) => o in h ? C(h, o, { enumerable: !0, configurable: !0, writable: !0, value: t }) : h[o] = t;
+var y = (h, o, t) => _(h, typeof o != "symbol" ? o + "" : o, t);
+class m {
   /** Получить текущий выбранный шрифт */
   static getFont() {
     var o;
@@ -16,32 +16,59 @@ class u {
     try {
       const t = game.user;
       t && await t.setFlag("phone-module", "globalFont", o);
-      const a = document.querySelector(".phone-wrapper");
-      a && a.style.setProperty("--phone-font", o);
+      const e = document.querySelector(".phone-wrapper");
+      e && e.style.setProperty("--phone-font", o);
     } catch (t) {
       console.error("Phone Module | Ошибка при сохранении шрифта:", t);
     }
   }
+  /**
+   * Узнать, привязан ли к этому актёру отдельный актёр-"прокладка", на котором физически
+   * хранится номер телефона и переписка (вместо боевого листа персонажа).
+   */
+  static getPhoneProxyActorId(o) {
+    return !o || typeof o.getFlag != "function" ? null : o.getFlag("phone-module", "phoneProxyActorId") || null;
+  }
+  /** Привязать (или отвязать, если proxyActorId === null) актёра-прокладку к реальному персонажу */
+  static async setPhoneProxyActorId(o, t) {
+    var s;
+    const e = (s = game.actors) == null ? void 0 : s.get(o);
+    e && (t ? await e.setFlag("phone-module", "phoneProxyActorId", t) : await e.unsetFlag("phone-module", "phoneProxyActorId"));
+  }
+  /**
+   * Строит "личность владельца телефона" по реальному актёру. Если у актёра есть
+   * привязанная "прокладка" — все данные телефона (номер, контакты, переписка) читаются
+   * и пишутся именно на неё, а не на боевой лист. Имя и портрет при этом берутся с
+   * настоящего персонажа — в интерфейсе телефона игрок по-прежнему видит себя как обычно.
+   */
+  static resolveOwnerFromActor(o, t) {
+    var a;
+    const e = this.getPhoneProxyActorId(o), n = (e ? (a = game.actors) == null ? void 0 : a.get(e) : null) || o;
+    return {
+      actorId: n.id,
+      name: o.name,
+      avatar: o.img || "icons/svg/mystery-man.svg",
+      isGM: t,
+      phone: this.getPhoneNumber(n)
+    };
+  }
   /** Установить выбранного ГМом персонажа для просмотра */
   static setGMSelectedActor(o) {
-    var a;
+    var e;
     if (!o || o === "gm-admin") {
-      this.selectedByGM = null;
+      this.selectedByGM = null, this.selectedRealActorId = null;
       return;
     }
-    const t = (a = game.actors) == null ? void 0 : a.get(o);
-    t && (this.selectedByGM = {
-      actorId: t.id,
-      name: t.name,
-      avatar: t.img || "icons/svg/mystery-man.svg",
-      isGM: !0,
-      phone: this.getPhoneNumber(t)
-    });
+    const t = (e = game.actors) == null ? void 0 : e.get(o);
+    t && (this.selectedRealActorId = t.id, this.selectedByGM = this.resolveOwnerFromActor(t, !0));
   }
-  /** Получить текущего выбранного ГМом персонажа (если есть) */
+  /** Получить ID реального персонажа, выбранного ГМом (для сверки в выпадающем списке) */
   static getGMSelectedActorId() {
-    var o;
-    return ((o = this.selectedByGM) == null ? void 0 : o.actorId) || "";
+    return this.selectedRealActorId || "";
+  }
+  /** Действительно ли текущий владелец получен через явный выбор ГМа в Панели Мастера */
+  static isCurrentOwnerFromDeliberateSelection() {
+    return !!this.selectedByGM;
   }
   /** Получить текущего владельца открываемого смартфона */
   static getCurrentOwner() {
@@ -49,28 +76,8 @@ class u {
     const o = game.user, t = (o == null ? void 0 : o.isGM) || !1;
     if (t && this.selectedByGM)
       return this.selectedByGM;
-    const a = (n = (s = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : s.controlled) == null ? void 0 : n[0];
-    if (a && a.actor) {
-      const e = a.actor;
-      return {
-        actorId: e.id,
-        name: e.name,
-        avatar: e.img || "icons/svg/mystery-man.svg",
-        isGM: t,
-        phone: this.getPhoneNumber(e)
-      };
-    }
-    if (o != null && o.character) {
-      const e = o.character;
-      return {
-        actorId: e.id,
-        name: e.name,
-        avatar: e.img || "icons/svg/mystery-man.svg",
-        isGM: t,
-        phone: this.getPhoneNumber(e)
-      };
-    }
-    return t ? {
+    const e = (n = (s = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : s.controlled) == null ? void 0 : n[0];
+    return e && e.actor ? this.resolveOwnerFromActor(e.actor, t) : o != null && o.character ? this.resolveOwnerFromActor(o.character, t) : t ? {
       actorId: "gm-admin",
       name: "Режим Мастера (GM)",
       avatar: "icons/svg/crown.svg",
@@ -81,15 +88,20 @@ class u {
   /** Список всех персонажей игроков (исключая системных NPC) */
   static getPlayerActors() {
     var t;
-    return (((t = game.actors) == null ? void 0 : t.contents) || []).filter((a) => a.hasPlayerOwner && !a.isToken).map((a) => ({ id: a.id, name: a.name }));
+    return (((t = game.actors) == null ? void 0 : t.contents) || []).filter((e) => e.hasPlayerOwner && !e.isToken).map((e) => ({ id: e.id, name: e.name }));
+  }
+  /** Список ВСЕХ актёров в мире — используется для выбора актёра-прокладки */
+  static getAllActors() {
+    var t;
+    return (((t = game.actors) == null ? void 0 : t.contents) || []).map((e) => ({ id: e.id, name: e.name }));
   }
   /** Получить список всех доступных шрифтов из реестра Foundry */
   static getAvailableFonts() {
     const o = (CONFIG == null ? void 0 : CONFIG.fontDefinitions) || {}, t = [];
-    for (const a of Object.keys(o))
+    for (const e of Object.keys(o))
       t.push({
-        name: a,
-        font: a
+        name: e,
+        font: e
       });
     return t.length === 0 && t.push({ name: "System Default", font: "system-ui, sans-serif" }, { name: "Courier New", font: "Courier New, monospace" }), t;
   }
@@ -98,9 +110,9 @@ class u {
     var n;
     if (!(canvas == null ? void 0 : canvas.scene))
       return [];
-    const a = ((n = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : n.placeables) || [], s = /* @__PURE__ */ new Map();
-    for (const e of a) {
-      const i = e.actor;
+    const e = ((n = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : n.placeables) || [], s = /* @__PURE__ */ new Map();
+    for (const a of e) {
+      const i = a.actor;
       i && i.id !== o && (s.has(i.id) || s.set(i.id, {
         id: i.id,
         name: i.name,
@@ -117,11 +129,11 @@ class u {
   }
   /** Получает или генерирует уникальный номер телефона для актера */
   static getPhoneNumber(o) {
-    var a;
+    var e;
     if (!o || o.id === "gm-admin" || typeof o.getFlag != "function")
       return "+1 (0-0-0) 0000-000";
     let t = o.getFlag("phone-module", "phoneNumber");
-    return t || (t = this.generateFormattedPhone(), (o.isOwner || (a = game.user) != null && a.isGM) && o.setFlag("phone-module", "phoneNumber", t).catch((n) => {
+    return t || (t = this.generateFormattedPhone(), (o.isOwner || (e = game.user) != null && e.isGM) && o.setFlag("phone-module", "phoneNumber", t).catch((n) => {
       console.error(`Phone Module | Не удалось сохранить номер для ${o.name}:`, n);
     })), t;
   }
@@ -130,18 +142,20 @@ class u {
     var s, n;
     if (!o)
       return;
-    const t = (s = game.actors) == null ? void 0 : s.contents.find((e) => typeof e.getFlag == "function" && e.getFlag("phone-module", "phoneNumber") === o);
+    const t = (s = game.actors) == null ? void 0 : s.contents.find((a) => typeof a.getFlag == "function" && a.getFlag("phone-module", "phoneNumber") === o);
     if (t)
       return t;
-    const a = ((n = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : n.placeables) || [];
-    for (const e of a) {
-      const i = e.actor;
+    const e = ((n = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : n.placeables) || [];
+    for (const a of e) {
+      const i = a.actor;
       if (i && typeof i.getFlag == "function" && i.getFlag("phone-module", "phoneNumber") === o)
         return i;
     }
   }
 }
-v(u, "selectedByGM", null);
+y(m, "selectedByGM", null), // Отдельно храним ID именно РЕАЛЬНОГО актёра, который ГМ выбрал в списке (для сверки
+// в выпадающем списке в Настройках — там перечислены реальные персонажи, а не "прокладки")
+y(m, "selectedRealActorId", null);
 class l {
   /** Данные по умолчанию для новых актеров */
   static get defaultData() {
@@ -194,14 +208,14 @@ class l {
   }
   /** Универсальный поиск Актера (работает с вкладкой Actors и токенами на сцене) */
   static getActorInstance(o) {
-    var a;
+    var e;
     if (!o || o === "gm-admin")
       return null;
-    let t = (a = game.actors) == null ? void 0 : a.get(o);
+    let t = (e = game.actors) == null ? void 0 : e.get(o);
     if (!t && (canvas != null && canvas.tokens)) {
-      const n = (canvas.tokens.placeables || []).find((e) => {
+      const n = (canvas.tokens.placeables || []).find((a) => {
         var i;
-        return ((i = e.actor) == null ? void 0 : i.id) === o || e.id === o;
+        return ((i = a.actor) == null ? void 0 : i.id) === o || a.id === o;
       });
       n && (t = n.actor);
     }
@@ -210,12 +224,12 @@ class l {
   /** Внутренний поиск настоящего Актёра по флагу с номером телефона */
   static findActorByPhoneNumber(o) {
     var s, n;
-    const t = (s = game.actors) == null ? void 0 : s.contents.find((e) => typeof e.getFlag == "function" && e.getFlag(this.MODULE_ID, "phoneNumber") === o);
+    const t = (s = game.actors) == null ? void 0 : s.contents.find((a) => typeof a.getFlag == "function" && a.getFlag(this.MODULE_ID, "phoneNumber") === o);
     if (t)
       return t;
-    const a = ((n = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : n.placeables) || [];
-    for (const e of a) {
-      const i = e.actor;
+    const e = ((n = canvas == null ? void 0 : canvas.tokens) == null ? void 0 : n.placeables) || [];
+    for (const a of e) {
+      const i = a.actor;
       if (i && typeof i.getFlag == "function" && i.getFlag(this.MODULE_ID, "phoneNumber") === o)
         return i;
     }
@@ -231,8 +245,8 @@ class l {
     const t = this.getGlobalNPCList().find((s) => s.phone === o);
     if (t)
       return { phone: t.phone, name: t.name, avatar: t.avatar, npcId: t.id };
-    const a = this.findActorByPhoneNumber(o);
-    return a ? { phone: o, name: a.name, avatar: a.img || "icons/svg/mystery-man.svg", actorId: a.id } : null;
+    const e = this.findActorByPhoneNumber(o);
+    return e ? { phone: o, name: e.name, avatar: e.img || "icons/svg/mystery-man.svg", actorId: e.id } : null;
   }
   /**
    * Доставляет входящее сообщение настоящему владельцу номера телефона.
@@ -243,13 +257,13 @@ class l {
    * Возвращает targetId — это либо actorId настоящего актёра, либо "gm-admin" — его нужно
    * передать дальше в сокет-уведомление, чтобы у получателя обновился экран телефона.
    */
-  static async deliverMessage(o, t, a, s) {
+  static async deliverMessage(o, t, e, s) {
     const n = this.resolveIdentityByPhone(t);
     if (!n)
       return { delivered: !1 };
     if (n.actorId) {
-      const e = this.getActorData(n.actorId);
-      let i = e.contacts.find((g) => g.phone === o.phone);
+      const a = this.getActorData(n.actorId);
+      let i = a.contacts.find((p) => p.phone === o.phone);
       i || (i = {
         id: `contact-${o.phone}`,
         name: o.name,
@@ -257,35 +271,35 @@ class l {
         avatar: o.avatar,
         isNPC: !!o.npcId,
         lastMessage: ""
-      }, e.contacts.push(i)), e.messages[i.id] || (e.messages[i.id] = []);
-      const c = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), r = s ? `📍 [Геопозиция] ${a.trim()}` : a.trim();
-      return e.messages[i.id].push({
+      }, a.contacts.push(i)), a.messages[i.id] || (a.messages[i.id] = []);
+      const c = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), r = s ? `📍 [Геопозиция] ${e.trim()}` : e.trim();
+      return a.messages[i.id].push({
         id: `msg-${Date.now()}`,
         senderId: o.actorId || o.npcId || o.phone,
         senderName: o.name,
-        text: a.trim(),
+        text: e.trim(),
         timestamp: c,
         isIncoming: !0,
         location: s
-      }), i.lastMessage = r, s && (i.lastLocation = s), i.unreadCount = (i.unreadCount || 0) + 1, await this.saveActorData(n.actorId, e), { delivered: !0, targetId: n.actorId };
+      }), i.lastMessage = r, s && (i.lastLocation = s), i.unreadCount = (i.unreadCount || 0) + 1, await this.saveActorData(n.actorId, a), { delivered: !0, targetId: n.actorId };
     }
     return n.npcId ? (game.socket.emit(`module.${this.MODULE_ID}`, {
       type: "NPC_INBOX_NOTIFY",
-      payload: { npcName: n.name, playerName: o.name, text: a }
+      payload: { npcName: n.name, playerName: o.name, text: e }
     }), { delivered: !0 }) : { delivered: !1 };
   }
   /** Получить данные смартфона прямо из флагов Актера (или из флага ГМа для режима "gm-admin") */
   static getActorData(o) {
     var s;
     if (o === "gm-admin") {
-      const n = (s = game.users) == null ? void 0 : s.find((i) => i.isGM), e = n == null ? void 0 : n.getFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY);
-      return e ? foundry.utils.deepClone(e) : this.emptyData;
+      const n = (s = game.users) == null ? void 0 : s.find((i) => i.isGM), a = n == null ? void 0 : n.getFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY);
+      return a ? foundry.utils.deepClone(a) : this.emptyData;
     }
     const t = this.getActorInstance(o);
     if (!t)
       return this.emptyData;
-    const a = t.getFlag(this.MODULE_ID, this.FLAG_KEY);
-    return a ? foundry.utils.deepClone(a) : this.defaultData;
+    const e = t.getFlag(this.MODULE_ID, this.FLAG_KEY);
+    return e ? foundry.utils.deepClone(e) : this.defaultData;
   }
   /** Сохранить данные смартфона в флаг Актера (или в флаг ГМа для режима "gm-admin") */
   static async saveActorData(o, t) {
@@ -295,112 +309,112 @@ class l {
       n != null && n.isGM && await n.setFlag(this.MODULE_ID, this.GM_ADMIN_FLAG_KEY, t);
       return;
     }
-    const a = this.getActorInstance(o);
-    if (!a) {
+    const e = this.getActorInstance(o);
+    if (!e) {
       console.error(`Phone Module | Актер не найден для сохранения ID: ${o}`);
       return;
     }
-    if (!a.isOwner && !((s = game.user) != null && s.isGM)) {
+    if (!e.isOwner && !((s = game.user) != null && s.isGM)) {
       game.socket.emit(`module.${this.MODULE_ID}`, {
         type: "UPDATE_PHONE_DATA",
-        payload: { targetActorId: a.id, data: t }
+        payload: { targetActorId: e.id, data: t }
       });
       return;
     }
-    await a.setFlag(this.MODULE_ID, this.FLAG_KEY, t);
+    await e.setFlag(this.MODULE_ID, this.FLAG_KEY, t);
   }
   /** Отправить сообщение от текущего актера конкретному контакту */
-  static async sendMessage(o, t, a, s = !1, n) {
-    const e = this.getActorData(o);
-    e.messages[t] || (e.messages[t] = []);
+  static async sendMessage(o, t, e, s = !1, n) {
+    const a = this.getActorData(o);
+    a.messages[t] || (a.messages[t] = []);
     const d = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), c = {
       id: `msg-${Date.now()}`,
       senderId: s ? t : o,
       senderName: s ? "Собеседник" : "Вы",
-      text: a.trim(),
+      text: e.trim(),
       timestamp: d,
       isIncoming: s,
       location: n
     };
-    e.messages[t].push(c);
-    const r = e.contacts.find((g) => g.id === t);
-    r && (r.lastMessage = n ? `📍 [Геопозиция] ${a.trim()}` : a.trim(), n && (r.lastLocation = n)), await this.saveActorData(o, e);
+    a.messages[t].push(c);
+    const r = a.contacts.find((p) => p.id === t);
+    r && (r.lastMessage = n ? `📍 [Геопозиция] ${e.trim()}` : e.trim(), n && (r.lastLocation = n)), await this.saveActorData(o, a);
   }
   /** Удобный метод для делиться геопозицией */
-  static async shareLocation(o, t, a, s = "Моя геопозиция") {
-    await this.sendMessage(o, t, s, !1, a);
+  static async shareLocation(o, t, e, s = "Моя геопозиция") {
+    await this.sendMessage(o, t, s, !1, e);
   }
   /** Отправить сообщение от GM (NPC) конкретному игроку/актеру */
-  static async sendNPCMessage(o, t, a, s, n = "icons/svg/mystery-man.svg", e, i) {
-    var h, x;
+  static async sendNPCMessage(o, t, e, s, n = "icons/svg/mystery-man.svg", a, i) {
+    var g, u;
     const d = this.getActorInstance(o), c = this.getActorInstance(t);
     if (c && c.hasPlayerOwner) {
-      (h = ui.notifications) == null || h.warn("Нельзя отправлять сообщения от лица персонажей других игроков!");
+      (g = ui.notifications) == null || g.warn("Нельзя отправлять сообщения от лица персонажей других игроков!");
       return;
     }
     const r = this.getActorData(o);
-    let g = r.contacts.find((w) => w.id === t || e && w.phone === e);
+    let p = r.contacts.find((x) => x.id === t || a && x.phone === a);
     const f = i ? `📍 [Геопозиция] ${s.trim()}` : s.trim();
-    g ? (g.lastMessage = f, i && (g.lastLocation = i), g.unreadCount = (g.unreadCount || 0) + 1) : (g = {
+    p ? (p.lastMessage = f, i && (p.lastLocation = i), p.unreadCount = (p.unreadCount || 0) + 1) : (p = {
       id: t,
-      name: a,
-      phone: e || `555-${Math.floor(1e3 + Math.random() * 9e3)}`,
+      name: e,
+      phone: a || `555-${Math.floor(1e3 + Math.random() * 9e3)}`,
       avatar: n,
       isNPC: !0,
       lastMessage: f,
       lastLocation: i,
       unreadCount: 1
-    }, r.contacts.push(g)), r.messages[g.id] || (r.messages[g.id] = []);
-    const b = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    r.messages[g.id].push({
+    }, r.contacts.push(p)), r.messages[p.id] || (r.messages[p.id] = []);
+    const M = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    r.messages[p.id].push({
       id: `msg-${Date.now()}`,
       senderId: t,
-      senderName: a,
+      senderName: e,
       text: s.trim(),
-      timestamp: b,
+      timestamp: M,
       isIncoming: !0,
       location: i
-    }), await this.saveActorData(o, r), (x = ui.notifications) == null || x.info(`📱 [SMS] Сообщение отправлено для ${(d == null ? void 0 : d.name) || o}`);
+    }), await this.saveActorData(o, r), (u = ui.notifications) == null || u.info(`📱 [SMS] Сообщение отправлено для ${(d == null ? void 0 : d.name) || o}`);
   }
   /** Добавить новый контакт вручную */
-  static async addContact(o, t, a = "icons/svg/mystery-man.svg", s, n = !1, e) {
-    var r, g, f;
+  static async addContact(o, t, e = "icons/svg/mystery-man.svg", s, n = !1, a) {
+    var r, p, f;
     if (!o) {
       (r = ui.notifications) == null || r.warn("Не удалось определить владельца телефона!");
       return;
     }
     const i = this.getActorData(o);
-    if (i.contacts.find((p) => p.name.toLowerCase() === t.trim().toLowerCase())) {
-      (g = ui.notifications) == null || g.warn("Контакт с таким именем уже существует!");
+    if (i.contacts.find((b) => b.name.toLowerCase() === t.trim().toLowerCase())) {
+      (p = ui.notifications) == null || p.warn("Контакт с таким именем уже существует!");
       return;
     }
     const c = s && s.trim() ? s.trim() : `555-${Math.floor(1e3 + Math.random() * 9e3)}`;
     i.contacts.push({
       id: `contact-${Date.now()}`,
       name: t.trim(),
-      avatar: a.trim() || "icons/svg/mystery-man.svg",
+      avatar: e.trim() || "icons/svg/mystery-man.svg",
       phone: c,
       isNPC: n,
-      note: e ? e.trim() : "",
+      note: a ? a.trim() : "",
       lastMessage: ""
     }), await this.saveActorData(o, i), (f = ui.notifications) == null || f.info(`📇 Контакт "${t}" сохранён!`);
   }
   /** Удалить контакт и переписку */
   static async removeContact(o, t) {
-    var e;
-    const a = this.getActorData(o), s = a.contacts.find((i) => i.id === t), n = s ? s.name : "Контакт";
-    a.contacts = a.contacts.filter((i) => i.id !== t), a.messages && a.messages[t] && delete a.messages[t], await this.saveActorData(o, a), (e = ui.notifications) == null || e.info(`🗑️ Контакт "${n}" удалён.`);
+    var a;
+    const e = this.getActorData(o), s = e.contacts.find((i) => i.id === t), n = s ? s.name : "Контакт";
+    e.contacts = e.contacts.filter((i) => i.id !== t), e.messages && e.messages[t] && delete e.messages[t], await this.saveActorData(o, e), (a = ui.notifications) == null || a.info(`🗑️ Контакт "${n}" удалён.`);
   }
   /** Собирает список всех уникальных NPC из всех доступных актеров мира */
   static getGlobalNPCList() {
     var t;
-    const o = (t = game.users) == null ? void 0 : t.find((a) => a.isGM);
+    const o = (t = game.users) == null ? void 0 : t.find((e) => e.isGM);
     return (o == null ? void 0 : o.getFlag(this.MODULE_ID, "globalNPCs")) || [];
   }
   /** Зарегистрировать нового NPC в базе Мастера */
-  static async registerNPC(o, t, a) {
-    var e;
-    const s = (e = game.users) == null ? void 0 : e.find((i) => i.isGM);
+  static async registerNPC(o, t, e) {
+    var a;
+    const s = (a = game.users) == null ? void 0 : a.find((i) => i.isGM);
     if (!s)
       return;
     const n = this.getGlobalNPCList();
@@ -408,42 +422,63 @@ class l {
       id: `npc-${Date.now()}`,
       name: o,
       avatar: t,
-      phone: a || `555-${Math.floor(1e3 + Math.random() * 9e3)}`,
+      phone: e || `555-${Math.floor(1e3 + Math.random() * 9e3)}`,
       isNPC: !0
     }), await s.setFlag(this.MODULE_ID, "globalNPCs", n);
   }
 }
-v(l, "MODULE_ID", "phone-module"), v(l, "FLAG_KEY", "phoneData"), /** Ключ флага для отдельного, не привязанного к актёру хранилища ГМа (режим "gm-admin") */
-v(l, "GM_ADMIN_FLAG_KEY", "gmAdminPhoneData");
+y(l, "MODULE_ID", "phone-module"), y(l, "FLAG_KEY", "phoneData"), /** Ключ флага для отдельного, не привязанного к актёру хранилища ГМа (режим "gm-admin") */
+y(l, "GM_ADMIN_FLAG_KEY", "gmAdminPhoneData");
 Hooks.once("ready", () => {
-  game.socket.on(`module.${l.MODULE_ID}`, async (m) => {
+  game.socket.on(`module.${l.MODULE_ID}`, async (h) => {
     var o;
-    if ((o = game.user) != null && o.isGM && m.type === "UPDATE_PHONE_DATA") {
-      const { targetActorId: t, data: a } = m.payload, s = l.getActorInstance(t);
-      s && await s.setFlag(l.MODULE_ID, l.FLAG_KEY, a);
+    if ((o = game.user) != null && o.isGM && h.type === "UPDATE_PHONE_DATA") {
+      const { targetActorId: t, data: e } = h.payload, s = l.getActorInstance(t);
+      s && await s.setFlag(l.MODULE_ID, l.FLAG_KEY, e);
     }
   });
 });
-class y extends foundry.applications.api.ApplicationV2 {
+class w extends foundry.applications.api.ApplicationV2 {
   constructor() {
     super(...arguments);
-    v(this, "currentContactId", null);
-    v(this, "npcInboxContext", null);
+    y(this, "currentContactId", null);
+    y(this, "npcInboxContext", null);
+    y(this, "currentScreen", "home");
   }
-  async _renderHTML(t, a) {
-    const s = u.getCurrentOwner(), n = document.createElement("div");
-    if (n.className = "phone-wrapper", n.style.setProperty("--phone-font", u.getFont()), !s)
+  async _renderHTML(t, e) {
+    const s = m.getCurrentOwner(), n = document.createElement("div");
+    if (n.className = "phone-wrapper", n.style.setProperty("--phone-font", m.getFont()), !s)
       return n.innerHTML = `
                 <div class="phone-screen" style="display:flex; align-items:center; justify-content:center; text-align:center; padding:20px;">
                     <p style="color:#aaa;">У вас нет привязанного персонажа или выберите токен на карте.</p>
                 </div>
             `, n;
-    let e;
+    let a;
     if (this.currentContactId) {
       const i = l.getActorData(s.actorId), d = i.contacts.find((c) => c.id === this.currentContactId);
-      d ? (d.unreadCount && (d.unreadCount = 0, await l.saveActorData(s.actorId, i)), e = this._getChatConversationHTML(s, d)) : e = this._getHomeScreenHTML(s);
-    } else
-      e = this._getHomeScreenHTML(s);
+      d ? (d.unreadCount && (d.unreadCount = 0, await l.saveActorData(s.actorId, i)), a = this._getChatConversationHTML(s, d)) : a = this._getHomeScreenHTML(s);
+    } else if (this.npcInboxContext)
+      a = this._getNpcInboxThreadHTML(this.npcInboxContext.playerActorId, this.npcInboxContext.npcId);
+    else
+      switch (this.currentScreen) {
+        case "messenger":
+          a = this._getMessengerListHTML(s);
+          break;
+        case "contacts":
+          a = this._getContactsListHTML(s);
+          break;
+        case "settings":
+          a = this._getSettingsHTML(s);
+          break;
+        case "gm-compose":
+          a = this._getGmComposeHTML(s);
+          break;
+        case "npc-inbox":
+          a = this._getNpcInboxListHTML();
+          break;
+        default:
+          a = this._getHomeScreenHTML(s);
+      }
     return n.innerHTML = `
             <div class="phone-status-bar">
                 <span class="phone-time">${this._getCurrentTime()}</span>
@@ -455,7 +490,7 @@ class y extends foundry.applications.api.ApplicationV2 {
             </div>
 
             <div class="phone-screen" id="phone-screen">
-                ${e}
+                ${a}
             </div>
 
             <div class="phone-nav-bar">
@@ -463,19 +498,19 @@ class y extends foundry.applications.api.ApplicationV2 {
             </div>
         `, this._attachEventListeners(n), n;
   }
-  _onRender(t, a) {
+  _onRender(t, e) {
     this.currentContactId && this._scrollToBottom();
   }
-  _replaceHTML(t, a, s) {
-    a.replaceChildren(t);
+  _replaceHTML(t, e, s) {
+    e.replaceChildren(t);
   }
   _getCurrentTime() {
-    const t = /* @__PURE__ */ new Date(), a = String(t.getHours()).padStart(2, "0"), s = String(t.getMinutes()).padStart(2, "0");
-    return `${a}:${s}`;
+    const t = /* @__PURE__ */ new Date(), e = String(t.getHours()).padStart(2, "0"), s = String(t.getMinutes()).padStart(2, "0");
+    return `${e}:${s}`;
   }
   _updateScreen(t) {
-    const a = document.getElementById("phone-screen");
-    a && (a.innerHTML = t);
+    const e = document.getElementById("phone-screen");
+    e && (e.innerHTML = t);
   }
   _scrollToBottom() {
     const t = document.getElementById("messages-container");
@@ -483,7 +518,7 @@ class y extends foundry.applications.api.ApplicationV2 {
   }
   _getHomeScreenHTML(t) {
     var n;
-    const s = l.getActorData(t.actorId).contacts.reduce((e, i) => e + (i.unreadCount || 0), 0);
+    const s = l.getActorData(t.actorId).contacts.reduce((a, i) => a + (i.unreadCount || 0), 0);
     return `
             <div class="phone-home-screen">
                 <div class="phone-clock-widget">
@@ -546,8 +581,8 @@ class y extends foundry.applications.api.ApplicationV2 {
    * поэтому спутать/промахнуться мимо адресата невозможно.
    */
   _getGmComposeHTML(t) {
-    const a = l.getGlobalNPCList(), s = u.getPlayerActors();
-    return a.length === 0 ? `
+    const e = l.getGlobalNPCList(), s = m.getPlayerActors();
+    return e.length === 0 ? `
                 <div class="gm-compose-screen" style="padding: 16px;">
                     <div class="app-header" style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
                         <button id="back-to-home-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
@@ -572,7 +607,7 @@ class y extends foundry.applications.api.ApplicationV2 {
 
                 <label style="font-size: 11px; color: #aaa;">От лица кого:</label>
                 <select id="gm-compose-npc" style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px;">
-                    ${a.map((n) => `<option value="${n.id}">${n.name} (${n.phone || "без №"})</option>`).join("")}
+                    ${e.map((n) => `<option value="${n.id}">${n.name} (${n.phone || "без №"})</option>`).join("")}
                 </select>
 
                 <label style="font-size: 11px; color: #aaa;">Кому (игрок):</label>
@@ -595,12 +630,12 @@ class y extends foundry.applications.api.ApplicationV2 {
    * любого актёра, поэтому это просто чтение "напрямую", без пересылок и общих флагов.
    */
   _getNpcInboxListHTML() {
-    const t = u.getPlayerActors(), a = l.getGlobalNPCList(), s = [];
-    for (const e of t) {
-      const i = l.getActorData(e.id);
-      for (const d of a) {
+    const t = m.getPlayerActors(), e = l.getGlobalNPCList(), s = [];
+    for (const a of t) {
+      const i = l.getActorData(a.id);
+      for (const d of e) {
         const c = i.contacts.find((r) => r.phone === d.phone);
-        c && s.push({ playerActorId: e.id, playerName: e.name, npc: d, contact: c });
+        c && s.push({ playerActorId: a.id, playerName: a.name, npc: d, contact: c });
       }
     }
     return `
@@ -610,12 +645,12 @@ class y extends foundry.applications.api.ApplicationV2 {
                     <h3 style="margin: 0; font-size: 14px;">Ответы НПС</h3>
                 </div>
                 <div class="npc-inbox-list">
-                    ${s.map((e) => `
-            <div class="npc-inbox-item" data-player-id="${e.playerActorId}" data-npc-id="${e.npc.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
-                <img src="${e.npc.avatar}" alt="${e.npc.name}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
+                    ${s.map((a) => `
+            <div class="npc-inbox-item" data-player-id="${a.playerActorId}" data-npc-id="${a.npc.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
+                <img src="${a.npc.avatar}" alt="${a.npc.name}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
                 <div style="flex: 1; overflow: hidden;">
-                    <span style="font-weight: 600; color: #fff; font-size: 13px;">${e.playerName} ↔ ${e.npc.name}</span>
-                    <p style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${e.contact.lastMessage || "Нет сообщений"}</p>
+                    <span style="font-weight: 600; color: #fff; font-size: 13px;">${a.playerName} ↔ ${a.npc.name}</span>
+                    <p style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${a.contact.lastMessage || "Нет сообщений"}</p>
                 </div>
             </div>
         `).join("") || '<p style="color: #888; font-size: 12px; padding: 16px;">Пока никто из игроков не писал вашим НПС.</p>'}
@@ -624,8 +659,8 @@ class y extends foundry.applications.api.ApplicationV2 {
         `;
   }
   /** Конкретная переписка "игрок ↔ НПС", открытая из "Ответы НПС" */
-  _getNpcInboxThreadHTML(t, a) {
-    const s = l.getGlobalNPCList().find((r) => r.id === a), n = u.getPlayerActors().find((r) => r.id === t), e = l.getActorData(t), i = s ? e.contacts.find((r) => r.phone === s.phone) : void 0, c = (i ? e.messages[i.id] || [] : []).map((r) => `
+  _getNpcInboxThreadHTML(t, e) {
+    const s = l.getGlobalNPCList().find((r) => r.id === e), n = m.getPlayerActors().find((r) => r.id === t), a = l.getActorData(t), i = s ? a.contacts.find((r) => r.phone === s.phone) : void 0, c = (i ? a.messages[i.id] || [] : []).map((r) => `
             <div class="message-bubble ${r.isIncoming ? "outgoing" : "incoming"}" style="max-width: 75%; margin: 4px 8px; padding: 6px 10px; border-radius: 12px; font-size: 12px; ${r.isIncoming ? "align-self: flex-end; background: #2563eb; color: #fff;" : "align-self: flex-start; background: #27272a; color: #fff;"}">
                 ${r.text}
                 <div style="font-size: 9px; opacity: 0.6; margin-top: 2px;">${r.timestamp}</div>
@@ -647,19 +682,19 @@ class y extends foundry.applications.api.ApplicationV2 {
             </div>
         `;
   }
-  async _handleNpcInboxSend(t, a) {
-    const s = l.getGlobalNPCList().find((i) => i.id === a), n = document.getElementById("npc-inbox-input");
+  async _handleNpcInboxSend(t, e) {
+    const s = l.getGlobalNPCList().find((i) => i.id === e), n = document.getElementById("npc-inbox-input");
     if (!s || !n || !n.value.trim())
       return;
-    const e = n.value.trim();
-    n.value = "", await l.sendNPCMessage(t, s.id, s.name, e, s.avatar, s.phone), game.socket.emit(`module.${l.MODULE_ID}`, {
+    const a = n.value.trim();
+    n.value = "", await l.sendNPCMessage(t, s.id, s.name, a, s.avatar, s.phone), game.socket.emit(`module.${l.MODULE_ID}`, {
       type: "NEW_MESSAGE",
-      payload: { targetActorId: t, senderName: s.name, text: e }
-    }), this._updateScreen(this._getNpcInboxThreadHTML(t, a));
+      payload: { targetActorId: t, senderName: s.name, text: a }
+    }), this._updateScreen(this._getNpcInboxThreadHTML(t, e));
   }
   _getSettingsHTML(t) {
     var c;
-    const a = (c = game.user) == null ? void 0 : c.isGM, s = a ? u.getPlayerActors() : [], n = u.getGMSelectedActorId(), e = u.getFont(), i = u.getAvailableFonts(), d = a ? `
+    const e = (c = game.user) == null ? void 0 : c.isGM, s = e ? m.getPlayerActors() : [], n = m.getGMSelectedActorId(), a = m.getFont(), i = m.getAvailableFonts(), d = e ? `
             <div class="settings-group" style="margin: 8px; background: rgba(255,255,255,0.05); padding: 8px; border-radius: 10px;">
                 <label style="font-size: 12px; color: #ffcc00; display: block; margin: 8px; font-weight: bold;">
                     <i class="fa-solid fa-crown"></i> Панель Мастера
@@ -669,6 +704,27 @@ class y extends foundry.applications.api.ApplicationV2 {
                     <option value="">-- Мой телефон / Выделенный токен --</option>
                     ${s.map((r) => `<option value="${r.id}" ${r.id === n ? "selected" : ""}>${r.name}</option>`).join("")}
                 </select>
+
+                <div style="font-size: 11px; color: #ccc; margin: 12px 6px 6px;">
+                    Привязка "актёра-прокладки" (данные телефона хранятся не на боевом листе,
+                    а на отдельном пустом актёре — удобно, если не хотите выдавать игрокам
+                    права на чужие листы персонажей):
+                </div>
+                <select id="proxy-link-character-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                    <option value="">-- Выберите персонажа --</option>
+                    ${s.map((r) => `<option value="${r.id}">${r.name}</option>`).join("")}
+                </select>
+                <select id="proxy-link-proxy-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                    <option value="">-- Без прокладки (использовать сам лист) --</option>
+                    ${m.getAllActors().map((r) => `<option value="${r.id}">${r.name}</option>`).join("")}
+                </select>
+                <button id="save-proxy-link-btn" style="width: 100%; background: #1e3a8a; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-link"></i> Сохранить привязку
+                </button>
+
+                <button id="reset-all-phone-data-btn" style="width: 100%; margin-top: 10px; background: #7f1d1d; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-trash"></i> Очистить все данные телефонов
+                </button>
             </div>
         ` : "";
     return `
@@ -686,7 +742,7 @@ class y extends foundry.applications.api.ApplicationV2 {
                 <div class="settings-group" style="background: rgba(255,255,255,0.05); padding: 8px; border-radius: 10px; margin: 8px;">
                     <label style="font-size: 12px; color: #aaa; display: block; margin: 8px;">Шрифт интерфейса</label>
                     <select id="phone-font-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 6px; font-size: 11px;">
-                        ${i.map((r) => `<option value="${r.font}" ${r.font === e ? "selected" : ""}>${r.name}</option>`).join("")}
+                        ${i.map((r) => `<option value="${r.font}" ${r.font === a ? "selected" : ""}>${r.name}</option>`).join("")}
                     </select>
                 </div>
 
@@ -719,14 +775,14 @@ class y extends foundry.applications.api.ApplicationV2 {
         `;
   }
   _getContactsListHTML(t) {
-    var e;
+    var a;
     const s = l.getActorData(t.actorId).contacts || [], n = `
             <div style="display: flex; gap: 6px;">
                 <button id="open-import-contact-btn" class="add-btn" title="Импорт со сцены" style="background: none; border: none; color: #fff; cursor: pointer; font-size: 14px;"><i class="fa-solid fa-users"></i></button>
                 <button id="open-add-contact-btn" class="add-btn" title="Добавить контакт" style="background: none; border: none; color: #fff; cursor: pointer; font-size: 14px;"><i class="fa-solid fa-plus"></i></button>
             </div>
         `;
-    if ((e = game.user) != null && e.isGM) {
+    if ((a = game.user) != null && a.isGM) {
       const i = s.filter((c) => !c.isNPC), d = s.filter((c) => c.isNPC);
       return `
                 <div class="app-header contacts-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 15px;">
@@ -777,7 +833,7 @@ class y extends foundry.applications.api.ApplicationV2 {
         `;
   }
   _getAddContactFormHTML() {
-    var a;
+    var e;
     return `
             <div class="add-contact-screen">
                 <div class="app-header chat-header-nav" style="display: flex; align-items: center; gap: 10px; padding: 10px 15px;">
@@ -805,7 +861,7 @@ class y extends foundry.applications.api.ApplicationV2 {
                         <textarea id="new-contact-note" rows="3" placeholder="Связной из участка..." style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px; resize:none;"></textarea>
                     </div>
 
-                    ${((a = game.user) == null ? void 0 : a.isGM) ? `
+                    ${((e = game.user) == null ? void 0 : e.isGM) ? `
                     <div class="form-group" style="display: flex; align-items: center; gap: 8px;">
                         <input type="checkbox" id="new-contact-is-npc" style="cursor: pointer;">
                         <label for="new-contact-is-npc" style="font-size: 12px; color: #ffcc00; cursor: pointer;"><i class="fa-solid fa-mask"></i> Это NPC / Организация</label>
@@ -819,44 +875,44 @@ class y extends foundry.applications.api.ApplicationV2 {
             </div>
         `;
   }
-  _getChatConversationHTML(t, a) {
-    var c;
-    const n = l.getActorData(t.actorId).messages[a.id] || [];
-    let e = "";
-    const i = u.getGMSelectedActorId() === t.actorId;
-    if ((c = game.user) != null && c.isGM && i) {
-      const r = l.getGlobalNPCList();
-      e = `
+  _getChatConversationHTML(t, e) {
+    var c, r;
+    const n = l.getActorData(t.actorId).messages[e.id] || [];
+    let a = "";
+    const i = ((c = game.user) == null ? void 0 : c.isGM) && m.isCurrentOwnerFromDeliberateSelection();
+    if ((r = game.user) != null && r.isGM && i) {
+      const p = l.getGlobalNPCList();
+      a = `
                 <div class="gm-sender-bar" style="display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #111; border-top: 1px solid rgba(255,255,255,0.1);">
                     <label style="font-size: 10px; color: #ffcc00; white-space: nowrap; font-weight: bold;">
                         <i class="fa-solid fa-mask"></i> Отправить от:
                     </label>
                     <select id="gm-sender-select" style="flex: 1; background: #222; color: #fff; border: 1px solid #444; font-size: 11px; border-radius: 4px; padding: 3px 6px;">
                         <option value="owner">${t.name} (Владелец)</option>
-                        ${r.map((g) => `<option value="${g.id}">${g.name} (${g.phone || "без №"})</option>`).join("")}
+                        ${p.map((f) => `<option value="${f.id}">${f.name} (${f.phone || "без №"})</option>`).join("")}
                     </select>
                 </div>
             `;
     }
-    const d = n.map((r) => `
-            <div class="message-bubble ${r.isIncoming ? "incoming" : "outgoing"}" style="align-self: ${r.isIncoming ? "flex-start" : "flex-end"}; max-width: 75%; background: ${r.isIncoming ? "#27272a" : "#2563eb"}; color: #fff; padding: 8px 12px; border-radius: 12px; font-size: 12px; margin-bottom: 6px;">
-                <p class="message-text" style="margin: 0;">${r.text}</p>
-                <span class="message-time" style="font-size: 9px; color: rgba(255,255,255,0.6); text-align: right; display: block; margin-top: 4px;">${r.timestamp}</span>
+    const d = n.map((p) => `
+            <div class="message-bubble ${p.isIncoming ? "incoming" : "outgoing"}" style="align-self: ${p.isIncoming ? "flex-start" : "flex-end"}; max-width: 75%; background: ${p.isIncoming ? "#27272a" : "#2563eb"}; color: #fff; padding: 8px 12px; border-radius: 12px; font-size: 12px; margin-bottom: 6px;">
+                <p class="message-text" style="margin: 0;">${p.text}</p>
+                <span class="message-time" style="font-size: 9px; color: rgba(255,255,255,0.6); text-align: right; display: block; margin-top: 4px;">${p.timestamp}</span>
             </div>
         `).join("");
     return `
             <div class="chat-conversation" style="display: flex; flex-direction: column; height: 100%;">
                 <div class="app-header chat-header-nav" style="display: flex; align-items: center; gap: 10px; padding: 10px 15px;">
                     <button id="back-to-chats-btn" class="back-btn" style="background: none; border: none; color: #fff; cursor: pointer;"><i class="fa-solid fa-chevron-left"></i></button>
-                    <img src="${a.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
-                    <h3 style="margin: 0; font-size: 14px;">${a.name}</h3>
+                    <img src="${e.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+                    <h3 style="margin: 0; font-size: 14px;">${e.name}</h3>
                 </div>
                 
                 <div class="messages-container" id="messages-container" style="flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column;">
                     ${d}
                 </div>
 
-                ${e}
+                ${a}
 
                 <div class="chat-input-bar" style="display: flex; gap: 8px; padding: 8px; background: #18181b; border-top: 1px solid rgba(255,255,255,0.05);">
                     <input type="text" id="chat-message-input" placeholder="Сообщение..." autocomplete="off" style="flex: 1; background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 18px; padding: 6px 12px; font-size: 12px;">
@@ -866,7 +922,7 @@ class y extends foundry.applications.api.ApplicationV2 {
         `;
   }
   _getImportContactHTML(t) {
-    const s = u.getSceneActors(t.actorId).map((n) => `
+    const s = m.getSceneActors(t.actorId).map((n) => `
             <div class="import-actor-item" data-actor-id="${n.id}" data-actor-name="${n.name}" data-actor-avatar="${n.avatar}" data-actor-phone="${n.phone}" style="display: flex; align-items: center; justify-content: space-between; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05);">
                 <div style="display: flex; align-items: center; gap: 10px;">
                     <img src="${n.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
@@ -890,33 +946,34 @@ class y extends foundry.applications.api.ApplicationV2 {
         `;
   }
   _attachEventListeners(t) {
-    var a;
-    (a = t.querySelector("#phone-home-btn")) == null || a.addEventListener("click", () => {
-      this.currentContactId = null;
-      const s = u.getCurrentOwner();
+    var e;
+    (e = t.querySelector("#phone-home-btn")) == null || e.addEventListener("click", () => {
+      this.currentContactId = null, this.npcInboxContext = null, this.currentScreen = "home";
+      const s = m.getCurrentOwner();
       s && this._updateScreen(this._getHomeScreenHTML(s));
     }), t.addEventListener("click", async (s) => {
-      const n = s.target, e = u.getCurrentOwner();
-      if (!e)
+      var b, M;
+      const n = s.target, a = m.getCurrentOwner();
+      if (!a)
         return;
       const i = n.closest(".phone-app-icon");
       if (i) {
-        const p = i.dataset.app;
-        p === "messenger" ? this._updateScreen(this._getMessengerListHTML(e)) : p === "contacts" ? this._updateScreen(this._getContactsListHTML(e)) : p === "settings" ? this._updateScreen(this._getSettingsHTML(e)) : p === "gm-compose" ? this._updateScreen(this._getGmComposeHTML(e)) : p === "npc-inbox" && this._updateScreen(this._getNpcInboxListHTML());
+        const g = i.dataset.app;
+        this.currentContactId = null, this.npcInboxContext = null, g === "messenger" ? (this.currentScreen = "messenger", this._updateScreen(this._getMessengerListHTML(a))) : g === "contacts" ? (this.currentScreen = "contacts", this._updateScreen(this._getContactsListHTML(a))) : g === "settings" ? (this.currentScreen = "settings", this._updateScreen(this._getSettingsHTML(a))) : g === "gm-compose" ? (this.currentScreen = "gm-compose", this._updateScreen(this._getGmComposeHTML(a))) : g === "npc-inbox" && (this.currentScreen = "npc-inbox", this._updateScreen(this._getNpcInboxListHTML()));
         return;
       }
       if (n.closest("#back-to-home-btn")) {
-        this.npcInboxContext = null, this._updateScreen(this._getHomeScreenHTML(e));
+        this.npcInboxContext = null, this.currentContactId = null, this.currentScreen = "home", this._updateScreen(this._getHomeScreenHTML(a));
         return;
       }
       if (n.closest("#back-to-npc-inbox-btn")) {
-        this.npcInboxContext = null, this._updateScreen(this._getNpcInboxListHTML());
+        this.npcInboxContext = null, this.currentScreen = "npc-inbox", this._updateScreen(this._getNpcInboxListHTML());
         return;
       }
       const d = n.closest(".npc-inbox-item");
       if (d) {
-        const p = d.dataset.playerId, b = d.dataset.npcId;
-        p && b && (this.npcInboxContext = { playerActorId: p, npcId: b }, this._updateScreen(this._getNpcInboxThreadHTML(p, b)));
+        const g = d.dataset.playerId, u = d.dataset.npcId;
+        g && u && (this.npcInboxContext = { playerActorId: g, npcId: u }, this._updateScreen(this._getNpcInboxThreadHTML(g, u)));
         return;
       }
       if (n.closest("#npc-inbox-send-btn") && this.npcInboxContext) {
@@ -924,53 +981,72 @@ class y extends foundry.applications.api.ApplicationV2 {
         return;
       }
       if (n.closest("#gm-compose-send-btn")) {
-        await this._handleGmComposeSend(e);
+        await this._handleGmComposeSend(a);
         return;
       }
       if (n.closest("#open-import-contact-btn")) {
-        this._updateScreen(this._getImportContactHTML(e));
+        this.currentScreen = "contacts", this._updateScreen(this._getImportContactHTML(a));
         return;
       }
       const c = n.closest(".import-actor-item");
       if (c && (n.closest(".add-imported-btn") || n.classList.contains("import-actor-item"))) {
-        const p = c.dataset.actorName, b = c.dataset.actorAvatar, h = c.dataset.actorPhone;
-        p && b && (await l.addContact(e.actorId, p, b, h), this._updateScreen(this._getContactsListHTML(e)));
+        const g = c.dataset.actorName, u = c.dataset.actorAvatar, x = c.dataset.actorPhone;
+        g && u && (await l.addContact(a.actorId, g, u, x), this.currentScreen = "contacts", this._updateScreen(this._getContactsListHTML(a)));
         return;
       }
       if (n.closest("#open-add-contact-btn")) {
-        this._updateScreen(this._getAddContactFormHTML());
+        this.currentScreen = "contacts", this._updateScreen(this._getAddContactFormHTML());
         return;
       }
       if (n.closest("#back-to-contacts-btn")) {
-        this._updateScreen(this._getContactsListHTML(e));
+        this.currentScreen = "contacts", this._updateScreen(this._getContactsListHTML(a));
         return;
       }
       if (n.closest("#save-contact-btn")) {
-        await this._handleAddContactSave(e);
+        await this._handleAddContactSave(a);
+        return;
+      }
+      if (n.closest("#save-proxy-link-btn")) {
+        const g = document.getElementById("proxy-link-character-select"), u = document.getElementById("proxy-link-proxy-select");
+        g != null && g.value ? (await m.setPhoneProxyActorId(g.value, (u == null ? void 0 : u.value) || null), (b = ui.notifications) == null || b.info(u != null && u.value ? "Привязка сохранена — телефон этого персонажа теперь хранится на прокладке." : "Привязка снята — телефон снова хранится на самом персонаже.")) : (M = ui.notifications) == null || M.warn("Выберите персонажа для привязки!");
+        return;
+      }
+      if (n.closest("#reset-all-phone-data-btn")) {
+        if (await Dialog.confirm({
+          title: "Очистка данных телефона",
+          content: "<p>Это удалит ВСЕ номера телефонов, контакты и переписку у всех актёров, а также весь список НПС и вашу личную адресную книгу. Действие необратимо. Продолжить?</p>",
+          yes: () => !0,
+          no: () => !1,
+          defaultYes: !1
+        })) {
+          await this._handleResetAllData();
+          const u = m.getCurrentOwner();
+          u && this._updateScreen(this._getSettingsHTML(u));
+        }
         return;
       }
       const r = n.closest(".start-chat-btn");
       if (r) {
-        const p = r.dataset.contactId;
-        if (p) {
-          this.currentContactId = p;
-          const b = l.getActorData(e.actorId), h = b.contacts.find((x) => x.id === p);
-          h && (h.unreadCount && (h.unreadCount = 0, await l.saveActorData(e.actorId, b)), this._updateScreen(this._getChatConversationHTML(e, h)), this._scrollToBottom());
+        const g = r.dataset.contactId;
+        if (g) {
+          this.currentContactId = g, this.currentScreen = "messenger";
+          const u = l.getActorData(a.actorId), x = u.contacts.find((v) => v.id === g);
+          x && (x.unreadCount && (x.unreadCount = 0, await l.saveActorData(a.actorId, u)), this._updateScreen(this._getChatConversationHTML(a, x)), this._scrollToBottom());
         }
         return;
       }
-      const g = n.closest(".chat-item");
-      if (g) {
-        const p = g.dataset.contactId;
-        if (p) {
-          this.currentContactId = p;
-          const b = l.getActorData(e.actorId), h = b.contacts.find((x) => x.id === p);
-          h && (h.unreadCount && (h.unreadCount = 0, await l.saveActorData(e.actorId, b)), this._updateScreen(this._getChatConversationHTML(e, h)), this._scrollToBottom());
+      const p = n.closest(".chat-item");
+      if (p) {
+        const g = p.dataset.contactId;
+        if (g) {
+          this.currentContactId = g, this.currentScreen = "messenger";
+          const u = l.getActorData(a.actorId), x = u.contacts.find((v) => v.id === g);
+          x && (x.unreadCount && (x.unreadCount = 0, await l.saveActorData(a.actorId, u)), this._updateScreen(this._getChatConversationHTML(a, x)), this._scrollToBottom());
         }
         return;
       }
       if (n.closest("#back-to-chats-btn")) {
-        this.currentContactId = null, this._updateScreen(this._getMessengerListHTML(e));
+        this.currentContactId = null, this.currentScreen = "messenger", this._updateScreen(this._getMessengerListHTML(a));
         return;
       }
       if (n.closest("#send-msg-btn")) {
@@ -980,14 +1056,14 @@ class y extends foundry.applications.api.ApplicationV2 {
       const f = n.closest(".delete-contact-btn");
       if (f) {
         s.stopPropagation();
-        const p = f.dataset.contactId, b = f.dataset.contactName || "контакт";
-        p && await Dialog.confirm({
+        const g = f.dataset.contactId, u = f.dataset.contactName || "контакт";
+        g && await Dialog.confirm({
           title: "Удаление контакта",
-          content: `<p>Вы уверены, что хотите удалить <b>${b}</b> из записной книжки?</p>`,
+          content: `<p>Вы уверены, что хотите удалить <b>${u}</b> из записной книжки?</p>`,
           yes: () => !0,
           no: () => !1,
           defaultYes: !1
-        }) && (await l.removeContact(e.actorId, p), this._updateScreen(this._getContactsListHTML(e)));
+        }) && (await l.removeContact(a.actorId, g), this._updateScreen(this._getContactsListHTML(a)));
         return;
       }
     }), t.addEventListener("keydown", async (s) => {
@@ -995,81 +1071,98 @@ class y extends foundry.applications.api.ApplicationV2 {
     }), t.addEventListener("change", (s) => {
       const n = s.target;
       if (n.id === "phone-font-select") {
-        const e = n.value;
-        u.setFont(e);
+        const a = n.value;
+        m.setFont(a);
         return;
       }
       if (n.id === "gm-switch-actor-select") {
-        const e = n;
-        u.setGMSelectedActor(e.value || null);
-        const i = u.getCurrentOwner();
+        const a = n;
+        m.setGMSelectedActor(a.value || null);
+        const i = m.getCurrentOwner();
         i && this._updateScreen(this._getSettingsHTML(i));
       }
     });
   }
+  async _handleResetAllData() {
+    var a, i, d, c;
+    let t = 0;
+    const e = ((a = game.actors) == null ? void 0 : a.contents) || [];
+    for (const r of e)
+      typeof r.getFlag == "function" && (r.getFlag("phone-module", "phoneData") || r.getFlag("phone-module", "phoneNumber")) && (await r.unsetFlag("phone-module", "phoneData"), await r.unsetFlag("phone-module", "phoneNumber"), t++);
+    const s = ((i = game.scenes) == null ? void 0 : i.contents) || [];
+    for (const r of s) {
+      const p = ((d = r.tokens) == null ? void 0 : d.contents) || [];
+      for (const f of p) {
+        const b = f.actor;
+        b && typeof b.getFlag == "function" && (b.getFlag("phone-module", "phoneData") || b.getFlag("phone-module", "phoneNumber")) && (await b.unsetFlag("phone-module", "phoneData"), await b.unsetFlag("phone-module", "phoneNumber"), t++);
+      }
+    }
+    const n = game.user;
+    n && (await n.unsetFlag("phone-module", "globalNPCs"), await n.unsetFlag("phone-module", "gmAdminPhoneData")), (c = ui.notifications) == null || c.info(`Готово! Очищено актёров: ${t}. Список НПС и адресная книга ГМа сброшены.`);
+  }
   async _handleGmComposeSend(t) {
     var c, r;
-    const a = document.getElementById("gm-compose-npc"), s = document.getElementById("gm-compose-target"), n = document.getElementById("gm-compose-text");
-    if (!a || !s || !n || !n.value.trim()) {
+    const e = document.getElementById("gm-compose-npc"), s = document.getElementById("gm-compose-target"), n = document.getElementById("gm-compose-text");
+    if (!e || !s || !n || !n.value.trim()) {
       (c = ui.notifications) == null || c.warn("Заполните сообщение перед отправкой!");
       return;
     }
-    const e = l.getGlobalNPCList().find((g) => g.id === a.value), i = s.value, d = n.value.trim();
-    !e || !i || (await l.sendNPCMessage(i, e.id, e.name, d, e.avatar, e.phone), game.socket.emit(`module.${l.MODULE_ID}`, {
+    const a = l.getGlobalNPCList().find((p) => p.id === e.value), i = s.value, d = n.value.trim();
+    !a || !i || (await l.sendNPCMessage(i, a.id, a.name, d, a.avatar, a.phone), game.socket.emit(`module.${l.MODULE_ID}`, {
       type: "NEW_MESSAGE",
-      payload: { targetActorId: i, senderName: e.name, text: d }
-    }), (r = ui.notifications) == null || r.info(`📱 Сообщение от "${e.name}" отправлено!`), n.value = "");
+      payload: { targetActorId: i, senderName: a.name, text: d }
+    }), (r = ui.notifications) == null || r.info(`📱 Сообщение от "${a.name}" отправлено!`), n.value = "");
   }
   async _handleAddContactSave(t) {
-    var h, x, w;
-    const a = document.getElementById("new-contact-name"), s = document.getElementById("new-contact-phone"), n = document.getElementById("new-contact-avatar"), e = document.getElementById("new-contact-note"), i = document.getElementById("new-contact-is-npc");
-    if (!a || !a.value.trim()) {
-      (h = ui.notifications) == null || h.warn("Введите имя контакта!");
+    var g, u, x;
+    const e = document.getElementById("new-contact-name"), s = document.getElementById("new-contact-phone"), n = document.getElementById("new-contact-avatar"), a = document.getElementById("new-contact-note"), i = document.getElementById("new-contact-is-npc");
+    if (!e || !e.value.trim()) {
+      (g = ui.notifications) == null || g.warn("Введите имя контакта!");
       return;
     }
-    const d = a.value.trim();
+    const d = e.value.trim();
     let c = s == null ? void 0 : s.value.trim();
-    const r = (n == null ? void 0 : n.value.trim()) || "icons/svg/mystery-man.svg", g = e == null ? void 0 : e.value.trim(), f = i ? i.checked : !1;
-    if (l.getActorData(t.actorId).contacts.find((M) => M.name.toLowerCase() === d.toLowerCase())) {
-      (x = ui.notifications) == null || x.info(`Контакт "${d}" уже есть в списке!`), this._updateScreen(this._getContactsListHTML(t));
+    const r = (n == null ? void 0 : n.value.trim()) || "icons/svg/mystery-man.svg", p = a == null ? void 0 : a.value.trim(), f = i ? i.checked : !1;
+    if (l.getActorData(t.actorId).contacts.find((v) => v.name.toLowerCase() === d.toLowerCase())) {
+      (u = ui.notifications) == null || u.info(`Контакт "${d}" уже есть в списке!`), this._updateScreen(this._getContactsListHTML(t));
       return;
     }
-    f && !c && (c = `555-${Math.floor(1e3 + Math.random() * 9e3)}`), await l.addContact(t.actorId, d, r, c, f, g), (w = game.user) != null && w.isGM && f && (l.getGlobalNPCList().find((C) => C.name.toLowerCase() === d.toLowerCase()) || await l.registerNPC(d, r, c)), this._updateScreen(this._getContactsListHTML(t));
+    f && !c && (c = `555-${Math.floor(1e3 + Math.random() * 9e3)}`), await l.addContact(t.actorId, d, r, c, f, p), (x = game.user) != null && x.isGM && f && (l.getGlobalNPCList().find((I) => I.name.toLowerCase() === d.toLowerCase()) || await l.registerNPC(d, r, c)), this._updateScreen(this._getContactsListHTML(t));
   }
   async _handleSendMessage() {
-    var c, r, g;
-    const t = u.getCurrentOwner();
+    var c, r, p;
+    const t = m.getCurrentOwner();
     if (!this.currentContactId || !t)
       return;
-    const a = document.getElementById("chat-message-input");
-    if (!a || !a.value.trim())
+    const e = document.getElementById("chat-message-input");
+    if (!e || !e.value.trim())
       return;
-    const s = a.value.trim();
-    a.value = "";
-    const e = l.getActorData(t.actorId).contacts.find((f) => f.id === this.currentContactId);
-    if (!e)
+    const s = e.value.trim();
+    e.value = "";
+    const a = l.getActorData(t.actorId).contacts.find((f) => f.id === this.currentContactId);
+    if (!a)
       return;
     const i = document.getElementById("gm-sender-select"), d = i ? i.value : "owner";
     if ((c = game.user) != null && c.isGM && d !== "owner") {
-      const f = l.getGlobalNPCList().find((p) => p.id === d);
+      const f = l.getGlobalNPCList().find((b) => b.id === d);
       if (!f)
         return;
       await l.sendNPCMessage(t.actorId, f.id, f.name, s, f.avatar, f.phone), game.socket.emit(`module.${l.MODULE_ID}`, {
         type: "NEW_MESSAGE",
         payload: { targetActorId: t.actorId, senderName: f.name, text: s }
       });
-    } else if (await l.sendMessage(t.actorId, e.id, s, !1), e.phone) {
-      const f = { phone: t.phone, name: t.name, avatar: t.avatar }, p = await l.deliverMessage(f, e.phone, s);
-      p.delivered && p.targetId ? game.socket.emit(`module.${l.MODULE_ID}`, {
+    } else if (await l.sendMessage(t.actorId, a.id, s, !1), a.phone) {
+      const f = { phone: t.phone, name: t.name, avatar: t.avatar }, b = await l.deliverMessage(f, a.phone, s);
+      b.delivered && b.targetId ? game.socket.emit(`module.${l.MODULE_ID}`, {
         type: "NEW_MESSAGE",
-        payload: { targetActorId: p.targetId, senderName: t.name, text: s }
-      }) : p.delivered || (r = ui.notifications) == null || r.warn(`Сообщение отправлено локально, но получатель (${e.phone}) не найден или недоступен. Проверьте, что у вас есть право видеть персонажа получателя (Настроить владение → минимум "Ограниченный").`);
+        payload: { targetActorId: b.targetId, senderName: t.name, text: s }
+      }) : b.delivered || (r = ui.notifications) == null || r.warn(`Сообщение отправлено локально, но получатель (${a.phone}) не найден или недоступен. Проверьте, что у вас есть право видеть персонажа получателя (Настроить владение → минимум "Ограниченный").`);
     } else
-      (g = ui.notifications) == null || g.warn("У этого контакта не указан номер телефона — сообщение сохранено только у вас.");
-    this._updateScreen(this._getChatConversationHTML(t, e)), this._scrollToBottom();
+      (p = ui.notifications) == null || p.warn("У этого контакта не указан номер телефона — сообщение сохранено только у вас.");
+    this._updateScreen(this._getChatConversationHTML(t, a)), this._scrollToBottom();
   }
 }
-v(y, "DEFAULT_OPTIONS", {
+y(w, "DEFAULT_OPTIONS", {
   id: "phone-app",
   window: {
     title: "Phone",
@@ -1083,54 +1176,54 @@ v(y, "DEFAULT_OPTIONS", {
 });
 Hooks.once("init", () => {
   console.log("Phone Module | Initializing Smartphone Module"), window.phone = {
-    open: (m) => {
+    open: (h) => {
       var t;
-      m && ((t = game.user) != null && t.isGM) && u.setGMSelectedActor(m);
-      const o = Object.values(ui.windows).find((a) => a instanceof y);
-      o ? o.render(!0) : new y().render(!0);
+      h && ((t = game.user) != null && t.isGM) && m.setGMSelectedActor(h);
+      const o = Object.values(ui.windows).find((e) => e instanceof w);
+      o ? o.render(!0) : new w().render(!0);
     },
     // Публичный метод отправки SMS от НПС для ГМа
-    sendSMS: async (m, o, t, a, s, n) => {
+    sendSMS: async (h, o, t, e, s, n) => {
       var i, d;
       if (!((i = game.user) != null && i.isGM)) {
         (d = ui.notifications) == null || d.error("Только Мастер может отправлять SMS от НПС!");
         return;
       }
-      await l.sendNPCMessage(m, o, t, a, s, void 0, n), game.socket.emit(`module.${l.MODULE_ID}`, {
+      await l.sendNPCMessage(h, o, t, e, s, void 0, n), game.socket.emit(`module.${l.MODULE_ID}`, {
         type: "NEW_MESSAGE",
         payload: {
-          targetActorId: m,
+          targetActorId: h,
           senderName: t,
-          text: a
+          text: e
         }
       });
-      const e = Object.values(ui.windows).find((c) => c instanceof y);
-      e && e.render(!1);
+      const a = Object.values(ui.windows).find((c) => c instanceof w);
+      a && a.render(!1);
     }
   };
 });
 Hooks.once("ready", () => {
-  var m, o;
-  if ((m = game.user) != null && m.isGM) {
+  var h, o;
+  if ((h = game.user) != null && h.isGM) {
     const t = ((o = game.actors) == null ? void 0 : o.contents) || [];
-    for (const a of t)
-      a != null && a.hasPlayerOwner && typeof a.getFlag == "function" && (a.getFlag(l.MODULE_ID, "phoneNumber") || u.getPhoneNumber(a));
+    for (const e of t)
+      e != null && e.hasPlayerOwner && typeof e.getFlag == "function" && (e.getFlag(l.MODULE_ID, "phoneNumber") || m.getPhoneNumber(e));
   }
   game.socket.on(`module.${l.MODULE_ID}`, async (t) => {
-    var a, s, n;
+    var e, s, n;
     if (t.type === "NEW_MESSAGE") {
-      const { targetActorId: e, senderName: i } = t.payload, d = u.getCurrentOwner();
-      if (d && d.actorId === e) {
+      const { targetActorId: a, senderName: i } = t.payload, d = m.getCurrentOwner();
+      if (d && d.actorId === a) {
         const c = i ? `от ${i}` : "";
-        (a = ui.notifications) == null || a.info(`📱 Новое сообщение ${c}!`);
-        const r = Object.values(ui.windows).find((g) => g instanceof y);
+        (e = ui.notifications) == null || e.info(`📱 Новое сообщение ${c}!`);
+        const r = Object.values(ui.windows).find((p) => p instanceof w);
         r && r.render(!1);
       }
     }
     if (t.type === "NPC_INBOX_NOTIFY" && ((s = game.user) != null && s.isGM)) {
-      const { npcName: e, playerName: i, text: d } = t.payload;
-      (n = ui.notifications) == null || n.info(`📱 ${i} → ${e}: ${d}`);
-      const c = Object.values(ui.windows).find((r) => r instanceof y);
+      const { npcName: a, playerName: i, text: d } = t.payload;
+      (n = ui.notifications) == null || n.info(`📱 ${i} → ${a}: ${d}`);
+      const c = Object.values(ui.windows).find((r) => r instanceof w);
       c && c.render(!1);
     }
   });

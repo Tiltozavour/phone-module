@@ -4,6 +4,7 @@ import { ChatStore } from "../services/ChatStore";
 export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     currentContactId = null;
     npcInboxContext = null;
+    currentScreen = 'home';
     static DEFAULT_OPTIONS = {
         id: "phone-app",
         window: {
@@ -44,8 +45,28 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 screenContent = this._getHomeScreenHTML(owner);
             }
         }
+        else if (this.npcInboxContext) {
+            screenContent = this._getNpcInboxThreadHTML(this.npcInboxContext.playerActorId, this.npcInboxContext.npcId);
+        }
         else {
-            screenContent = this._getHomeScreenHTML(owner);
+            switch (this.currentScreen) {
+                case 'messenger':
+                    screenContent = this._getMessengerListHTML(owner);
+                    break;
+                case 'contacts':
+                    screenContent = this._getContactsListHTML(owner);
+                    break;
+                case 'settings':
+                    screenContent = this._getSettingsHTML(owner);
+                    break;
+                case 'gm-compose':
+                    screenContent = this._getGmComposeHTML(owner);
+                    break;
+                case 'npc-inbox':
+                    screenContent = this._getNpcInboxListHTML();
+                    break;
+                default: screenContent = this._getHomeScreenHTML(owner);
+            }
         }
         phoneContainer.innerHTML = `
             <div class="phone-status-bar">
@@ -315,6 +336,27 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     <option value="">-- Мой телефон / Выделенный токен --</option>
                     ${playerActors.map(a => `<option value="${a.id}" ${a.id === currentSelectedId ? 'selected' : ''}>${a.name}</option>`).join('')}
                 </select>
+
+                <div style="font-size: 11px; color: #ccc; margin: 12px 6px 6px;">
+                    Привязка "актёра-прокладки" (данные телефона хранятся не на боевом листе,
+                    а на отдельном пустом актёре — удобно, если не хотите выдавать игрокам
+                    права на чужие листы персонажей):
+                </div>
+                <select id="proxy-link-character-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                    <option value="">-- Выберите персонажа --</option>
+                    ${playerActors.map(a => `<option value="${a.id}">${a.name}</option>`).join('')}
+                </select>
+                <select id="proxy-link-proxy-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                    <option value="">-- Без прокладки (использовать сам лист) --</option>
+                    ${ActorService.getAllActors().map(a => `<option value="${a.id}">${a.name}</option>`).join('')}
+                </select>
+                <button id="save-proxy-link-btn" style="width: 100%; background: #1e3a8a; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-link"></i> Сохранить привязку
+                </button>
+
+                <button id="reset-all-phone-data-btn" style="width: 100%; margin-top: 10px; background: #7f1d1d; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-trash"></i> Очистить все данные телефонов
+                </button>
             </div>
         ` : '';
         return `
@@ -472,7 +514,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const actorData = ChatStore.getActorData(owner.actorId);
         const messages = actorData.messages[contact.id] || [];
         let gmSenderBar = '';
-        const isDeliberateAdminView = ActorService.getGMSelectedActorId() === owner.actorId;
+        const isDeliberateAdminView = game.user?.isGM && ActorService.isCurrentOwnerFromDeliberateSelection();
         if (game.user?.isGM && isDeliberateAdminView) {
             const globalNPCs = ChatStore.getGlobalNPCList();
             gmSenderBar = `
@@ -542,6 +584,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     _attachEventListeners(html) {
         html.querySelector('#phone-home-btn')?.addEventListener('click', () => {
             this.currentContactId = null;
+            this.npcInboxContext = null;
+            this.currentScreen = 'home';
             const owner = ActorService.getCurrentOwner();
             if (owner)
                 this._updateScreen(this._getHomeScreenHTML(owner));
@@ -554,30 +598,40 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             const appBtn = target.closest('.phone-app-icon');
             if (appBtn) {
                 const appType = appBtn.dataset.app;
+                this.currentContactId = null;
+                this.npcInboxContext = null;
                 if (appType === 'messenger') {
+                    this.currentScreen = 'messenger';
                     this._updateScreen(this._getMessengerListHTML(owner));
                 }
                 else if (appType === 'contacts') {
+                    this.currentScreen = 'contacts';
                     this._updateScreen(this._getContactsListHTML(owner));
                 }
                 else if (appType === 'settings') {
+                    this.currentScreen = 'settings';
                     this._updateScreen(this._getSettingsHTML(owner));
                 }
                 else if (appType === 'gm-compose') {
+                    this.currentScreen = 'gm-compose';
                     this._updateScreen(this._getGmComposeHTML(owner));
                 }
                 else if (appType === 'npc-inbox') {
+                    this.currentScreen = 'npc-inbox';
                     this._updateScreen(this._getNpcInboxListHTML());
                 }
                 return;
             }
             if (target.closest('#back-to-home-btn')) {
                 this.npcInboxContext = null;
+                this.currentContactId = null;
+                this.currentScreen = 'home';
                 this._updateScreen(this._getHomeScreenHTML(owner));
                 return;
             }
             if (target.closest('#back-to-npc-inbox-btn')) {
                 this.npcInboxContext = null;
+                this.currentScreen = 'npc-inbox';
                 this._updateScreen(this._getNpcInboxListHTML());
                 return;
             }
@@ -600,6 +654,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 return;
             }
             if (target.closest('#open-import-contact-btn')) {
+                this.currentScreen = 'contacts';
                 this._updateScreen(this._getImportContactHTML(owner));
                 return;
             }
@@ -612,15 +667,18 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     // Важно: передаём настоящий номер актёра, а не даём ChatStore сгенерировать случайный —
                     // иначе доставка сообщений этому контакту не будет находить настоящего адресата.
                     await ChatStore.addContact(owner.actorId, name, avatar, phone);
+                    this.currentScreen = 'contacts';
                     this._updateScreen(this._getContactsListHTML(owner));
                 }
                 return;
             }
             if (target.closest('#open-add-contact-btn')) {
+                this.currentScreen = 'contacts';
                 this._updateScreen(this._getAddContactFormHTML());
                 return;
             }
             if (target.closest('#back-to-contacts-btn')) {
+                this.currentScreen = 'contacts';
                 this._updateScreen(this._getContactsListHTML(owner));
                 return;
             }
@@ -628,11 +686,43 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 await this._handleAddContactSave(owner);
                 return;
             }
+            if (target.closest('#save-proxy-link-btn')) {
+                const charSelect = document.getElementById('proxy-link-character-select');
+                const proxySelect = document.getElementById('proxy-link-proxy-select');
+                if (charSelect?.value) {
+                    await ActorService.setPhoneProxyActorId(charSelect.value, proxySelect?.value || null);
+                    ui.notifications?.info(proxySelect?.value
+                        ? "Привязка сохранена — телефон этого персонажа теперь хранится на прокладке."
+                        : "Привязка снята — телефон снова хранится на самом персонаже.");
+                }
+                else {
+                    ui.notifications?.warn("Выберите персонажа для привязки!");
+                }
+                return;
+            }
+            if (target.closest('#reset-all-phone-data-btn')) {
+                const confirmed = await Dialog.confirm({
+                    title: "Очистка данных телефона",
+                    content: "<p>Это удалит ВСЕ номера телефонов, контакты и переписку у всех актёров, " +
+                        "а также весь список НПС и вашу личную адресную книгу. Действие необратимо. Продолжить?</p>",
+                    yes: () => true,
+                    no: () => false,
+                    defaultYes: false
+                });
+                if (confirmed) {
+                    await this._handleResetAllData();
+                    const refreshedOwner = ActorService.getCurrentOwner();
+                    if (refreshedOwner)
+                        this._updateScreen(this._getSettingsHTML(refreshedOwner));
+                }
+                return;
+            }
             const startChatBtn = target.closest('.start-chat-btn');
             if (startChatBtn) {
                 const contactId = startChatBtn.dataset.contactId;
                 if (contactId) {
                     this.currentContactId = contactId;
+                    this.currentScreen = 'messenger';
                     const actorData = ChatStore.getActorData(owner.actorId);
                     const contact = actorData.contacts.find(c => c.id === contactId);
                     if (contact) {
@@ -651,6 +741,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 const contactId = chatItem.dataset.contactId;
                 if (contactId) {
                     this.currentContactId = contactId;
+                    this.currentScreen = 'messenger';
                     const actorData = ChatStore.getActorData(owner.actorId);
                     const contact = actorData.contacts.find(c => c.id === contactId);
                     if (contact) {
@@ -666,6 +757,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             }
             if (target.closest('#back-to-chats-btn')) {
                 this.currentContactId = null;
+                this.currentScreen = 'messenger';
                 this._updateScreen(this._getMessengerListHTML(owner));
                 return;
             }
@@ -715,6 +807,39 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 }
             }
         });
+    }
+    async _handleResetAllData() {
+        let count = 0;
+        const actors = game.actors?.contents || [];
+        for (const actor of actors) {
+            if (typeof actor.getFlag !== "function")
+                continue;
+            if (actor.getFlag("phone-module", "phoneData") || actor.getFlag("phone-module", "phoneNumber")) {
+                await actor.unsetFlag("phone-module", "phoneData");
+                await actor.unsetFlag("phone-module", "phoneNumber");
+                count++;
+            }
+        }
+        const scenes = game.scenes?.contents || [];
+        for (const scene of scenes) {
+            const tokens = scene.tokens?.contents || [];
+            for (const token of tokens) {
+                const tokenActor = token.actor;
+                if (tokenActor && typeof tokenActor.getFlag === "function") {
+                    if (tokenActor.getFlag("phone-module", "phoneData") || tokenActor.getFlag("phone-module", "phoneNumber")) {
+                        await tokenActor.unsetFlag("phone-module", "phoneData");
+                        await tokenActor.unsetFlag("phone-module", "phoneNumber");
+                        count++;
+                    }
+                }
+            }
+        }
+        const user = game.user;
+        if (user) {
+            await user.unsetFlag("phone-module", "globalNPCs");
+            await user.unsetFlag("phone-module", "gmAdminPhoneData");
+        }
+        ui.notifications?.info(`Готово! Очищено актёров: ${count}. Список НПС и адресная книга ГМа сброшены.`);
     }
     async _handleGmComposeSend(owner) {
         const npcSelect = document.getElementById("gm-compose-npc");

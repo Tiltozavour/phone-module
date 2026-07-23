@@ -10,6 +10,9 @@ export interface PhoneOwner {
 
 export class ActorService {
     private static selectedByGM: PhoneOwner | null = null;
+    // Отдельно храним ID именно РЕАЛЬНОГО актёра, который ГМ выбрал в списке (для сверки
+    // в выпадающем списке в Настройках — там перечислены реальные персонажи, а не "прокладки")
+    private static selectedRealActorId: string | null = null;
 
     /** Получить текущий выбранный шрифт */
     public static getFont(): string {
@@ -38,28 +41,70 @@ export class ActorService {
         }
     }
 
+    /**
+     * Узнать, привязан ли к этому актёру отдельный актёр-"прокладка", на котором физически
+     * хранится номер телефона и переписка (вместо боевого листа персонажа).
+     */
+    public static getPhoneProxyActorId(actor: any): string | null {
+        if (!actor || typeof actor.getFlag !== "function") return null;
+        return actor.getFlag("phone-module", "phoneProxyActorId") || null;
+    }
+
+    /** Привязать (или отвязать, если proxyActorId === null) актёра-прокладку к реальному персонажу */
+    public static async setPhoneProxyActorId(realActorId: string, proxyActorId: string | null): Promise<void> {
+        const actor = (game as any).actors?.get(realActorId);
+        if (!actor) return;
+
+        if (proxyActorId) {
+            await actor.setFlag("phone-module", "phoneProxyActorId", proxyActorId);
+        } else {
+            await actor.unsetFlag("phone-module", "phoneProxyActorId");
+        }
+    }
+
+    /**
+     * Строит "личность владельца телефона" по реальному актёру. Если у актёра есть
+     * привязанная "прокладка" — все данные телефона (номер, контакты, переписка) читаются
+     * и пишутся именно на неё, а не на боевой лист. Имя и портрет при этом берутся с
+     * настоящего персонажа — в интерфейсе телефона игрок по-прежнему видит себя как обычно.
+     */
+    private static resolveOwnerFromActor(actor: any, isGM: boolean): PhoneOwner {
+        const proxyId = this.getPhoneProxyActorId(actor);
+        const proxyActor = proxyId ? (game as any).actors?.get(proxyId) : null;
+        const storageActor = proxyActor || actor;
+
+        return {
+            actorId: storageActor.id,
+            name: actor.name,
+            avatar: actor.img || "icons/svg/mystery-man.svg",
+            isGM,
+            phone: this.getPhoneNumber(storageActor)
+        };
+    }
+
     /** Установить выбранного ГМом персонажа для просмотра */
     public static setGMSelectedActor(actorId: string | null): void {
         if (!actorId || actorId === "gm-admin") {
             this.selectedByGM = null;
+            this.selectedRealActorId = null;
             return;
         }
 
         const actor = (game as any).actors?.get(actorId);
         if (actor) {
-            this.selectedByGM = {
-                actorId: actor.id,
-                name: actor.name,
-                avatar: actor.img || "icons/svg/mystery-man.svg",
-                isGM: true,
-                phone: this.getPhoneNumber(actor)
-            };
+            this.selectedRealActorId = actor.id;
+            this.selectedByGM = this.resolveOwnerFromActor(actor, true);
         }
     }
 
-    /** Получить текущего выбранного ГМом персонажа (если есть) */
+    /** Получить ID реального персонажа, выбранного ГМом (для сверки в выпадающем списке) */
     public static getGMSelectedActorId(): string {
-        return this.selectedByGM?.actorId || "";
+        return this.selectedRealActorId || "";
+    }
+
+    /** Действительно ли текущий владелец получен через явный выбор ГМа в Панели Мастера */
+    public static isCurrentOwnerFromDeliberateSelection(): boolean {
+        return !!this.selectedByGM;
     }
 
     /** Получить текущего владельца открываемого смартфона */
@@ -75,26 +120,12 @@ export class ActorService {
         // 2. Если ручного выбора нет, но выделен токен на карте
         const controlledToken = (canvas as any)?.tokens?.controlled?.[0];
         if (controlledToken && controlledToken.actor) {
-            const actor = controlledToken.actor;
-            return {
-                actorId: actor.id,
-                name: actor.name,
-                avatar: actor.img || "icons/svg/mystery-man.svg",
-                isGM,
-                phone: this.getPhoneNumber(actor)
-            };
+            return this.resolveOwnerFromActor(controlledToken.actor, isGM);
         }
 
         // 3. Назначенный персонаж игрока
         if (user?.character) {
-            const actor = user.character;
-            return {
-                actorId: actor.id,
-                name: actor.name,
-                avatar: actor.img || "icons/svg/mystery-man.svg",
-                isGM,
-                phone: this.getPhoneNumber(actor)
-            };
+            return this.resolveOwnerFromActor(user.character, isGM);
         }
 
         // 4. Если это Мастер и ничего не выбрано — возвращаем фейкового владельца
@@ -117,6 +148,12 @@ export class ActorService {
         return actors
             .filter((a: any) => a.hasPlayerOwner && !a.isToken)
             .map((a: any) => ({ id: a.id, name: a.name }));
+    }
+
+    /** Список ВСЕХ актёров в мире — используется для выбора актёра-прокладки */
+    public static getAllActors(): Array<{ id: string; name: string }> {
+        const actors = (game as any).actors?.contents || [];
+        return actors.map((a: any) => ({ id: a.id, name: a.name }));
     }
 
     /** Получить список всех доступных шрифтов из реестра Foundry */
@@ -151,15 +188,27 @@ export class ActorService {
 
         for (const token of tokens) {
             const actor = token.actor;
-            if (actor && actor.id !== currentOwnerId) {
-                if (!uniqueActorsMap.has(actor.id)) {
-                    uniqueActorsMap.set(actor.id, {
-                        id: actor.id,
-                        name: actor.name,
-                        avatar: actor.img || "icons/svg/mystery-man.svg",
-                        phone: this.getPhoneNumber(actor)
-                    });
-                }
+            if (!actor) continue;
+
+            // Если у актёра есть привязанная прокладка — номер телефона нужно брать именно с
+            // неё (там он и хранится), а не генерировать/читать с самого актёра — иначе номер
+            // не совпадёт с тем, что реально используется для доставки сообщений.
+            const proxyId = this.getPhoneProxyActorId(actor);
+            const proxyActor = proxyId ? (game as any).actors?.get(proxyId) : null;
+            const storageActor = proxyActor || actor;
+
+            // Сравниваем именно с тем актёром, где физически хранятся данные (совпадает с
+            // owner.actorId, который тоже уже учитывает прокладку) — иначе при использовании
+            // прокладки можно было бы "импортировать самого себя".
+            if (storageActor.id === currentOwnerId) continue;
+
+            if (!uniqueActorsMap.has(actor.id)) {
+                uniqueActorsMap.set(actor.id, {
+                    id: actor.id,
+                    name: actor.name,
+                    avatar: actor.img || "icons/svg/mystery-man.svg",
+                    phone: this.getPhoneNumber(storageActor)
+                });
             }
         }
 
