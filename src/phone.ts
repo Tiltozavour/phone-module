@@ -175,6 +175,14 @@ Hooks.once("ready", () => {
         }
     });
 
+    // Время/дата сюжета — это мировая настройка (не флаг документа), поэтому слушаем
+    // отдельный хук Foundry для настроек, чтобы часы на экране обновились сразу у всех.
+    Hooks.on("updateSetting" as any, (setting: any) => {
+        if (setting?.key === `${ChatStore.MODULE_ID}.fakeHour` || setting?.key === `${ChatStore.MODULE_ID}.fakeDate`) {
+            refreshOpenPhone();
+        }
+    });
+
     // Слушатель событий сокета — используется только для всплывающих уведомлений
     // ("пришло сообщение"), сам экран телефона обновляется через хуки выше.
     (game as any).socket.on(`module.${ChatStore.MODULE_ID}`, async (message: any) => {

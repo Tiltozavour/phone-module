@@ -50,7 +50,51 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             </div>
         `;
         this._attachEventListeners(phoneContainer);
+        this._setupDragHandle(phoneContainer);
         return phoneContainer;
+    }
+    /**
+     * Foundry обычно даёт перетаскивать окно за стандартный заголовок (.window-header),
+     * но он специально скрыт в CSS ради вида корпуса телефона. Поэтому тащим сами —
+     * за верхнюю строку статус-бара (где часы и значки сети/batarei), она не участвует
+     * в других действиях, так что конфликтов с кликами не будет.
+     */
+    _setupDragHandle(container) {
+        const handle = container.querySelector('.phone-status-bar');
+        if (!handle)
+            return;
+        handle.style.cursor = 'grab';
+        handle.style.touchAction = 'none';
+        let dragging = false;
+        let startX = 0;
+        let startY = 0;
+        let startLeft = 0;
+        let startTop = 0;
+        const onPointerMove = (e) => {
+            if (!dragging)
+                return;
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            this.setPosition({ left: startLeft + dx, top: startTop + dy });
+        };
+        const onPointerUp = () => {
+            dragging = false;
+            handle.style.cursor = 'grab';
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+        };
+        handle.addEventListener('pointerdown', (e) => {
+            dragging = true;
+            handle.style.cursor = 'grabbing';
+            startX = e.clientX;
+            startY = e.clientY;
+            const pos = this.position || {};
+            startLeft = typeof pos.left === 'number' ? pos.left : 0;
+            startTop = typeof pos.top === 'number' ? pos.top : 0;
+            window.addEventListener('pointermove', onPointerMove);
+            window.addEventListener('pointerup', onPointerUp);
+            e.preventDefault();
+        });
     }
     _onRender(context, options) {
         // Если после обновления мы всё ещё в открытом чате — прокручиваем его вниз,
@@ -64,9 +108,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     }
     _getCurrentTime() {
         const now = new Date();
-        const hours = String(now.getHours()).padStart(2, '0');
+        const fakeHour = game.settings?.get("phone-module", "fakeHour");
+        const hours = String(typeof fakeHour === "number" && fakeHour !== null ? fakeHour : now.getHours()).padStart(2, '0');
         const minutes = String(now.getMinutes()).padStart(2, '0');
         return `${hours}:${minutes}`;
+    }
+    _getCurrentDate() {
+        const fakeDate = game.settings?.get("phone-module", "fakeDate");
+        return fakeDate && fakeDate.trim() ? fakeDate.trim() : "";
     }
     _updateScreen(htmlContent) {
         const screen = document.getElementById("phone-screen");
@@ -132,7 +181,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             <div class="phone-home-screen">
                 <div class="phone-clock-widget">
                     <h1 class="phone-big-time">${this._getCurrentTime()}</h1>
-                    <p class="phone-date">${owner.name}</p>
+                    ${this._getCurrentDate() ? `<p class="phone-date">${this._getCurrentDate()}</p>` : ''}
+                    ${game.user?.isGM ? `<p class="phone-date" style="opacity: 0.6; font-size: 11px;">${owner.name}</p>` : ''}
                 </div>
 
                 <div class="phone-app-grid">
@@ -151,12 +201,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                         <span>Контакты</span>
                     </button>
 
+                    <!-- Галерея пока закомментирована — назначение не придумано, легко вернуть при необходимости
                     <button class="phone-app-icon" data-app="gallery">
                         <div class="icon-bg gallery-bg">
                             <i class="fa-solid fa-images"></i>
                         </div>
                         <span>Галерея</span>
                     </button>
+                    -->
 
                     <button class="phone-app-icon" data-app="settings">
                         <div class="icon-bg settings-bg">
@@ -372,6 +424,20 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 </select>
                 <button id="save-proxy-link-btn" style="width: 100%; background: #1e3a8a; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
                     <i class="fa-solid fa-link"></i> Сохранить привязку
+                </button>
+
+                <div style="font-size: 11px; color: #ccc; margin: 12px 6px 6px;">
+                    Время и дата в сюжете (час выставляете вы, минуты всегда настоящие;
+                    дата — произвольный текст, например "13 сентября, вторник"):
+                </div>
+                <input type="number" id="gm-fake-hour-input" min="0" max="23" placeholder="Час (0-23), пусто = реальное время"
+                    value="${game.settings?.get('phone-module', 'fakeHour') ?? ''}"
+                    style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                <input type="text" id="gm-fake-date-input" placeholder="Дата (произвольный текст)"
+                    value="${game.settings?.get('phone-module', 'fakeDate') || ''}"
+                    style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; padding: 4px; border-radius: 4px; margin-bottom: 4px;">
+                <button id="save-fake-time-btn" style="width: 100%; background: #1e3a8a; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
+                    <i class="fa-solid fa-clock"></i> Сохранить время/дату
                 </button>
 
                 <button id="reset-all-phone-data-btn" style="width: 100%; margin-top: 10px; background: #7f1d1d; color: #fff; border: none; padding: 6px; border-radius: 6px; cursor: pointer; font-size: 11px;">
@@ -718,6 +784,17 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 else {
                     ui.notifications?.warn("Выберите персонажа для привязки!");
                 }
+                return;
+            }
+            if (target.closest('#save-fake-time-btn')) {
+                const hourInput = document.getElementById('gm-fake-hour-input');
+                const dateInput = document.getElementById('gm-fake-date-input');
+                const hourValue = hourInput?.value.trim();
+                const hourNum = hourValue ? Math.max(0, Math.min(23, parseInt(hourValue, 10))) : null;
+                await game.settings.set('phone-module', 'fakeHour', hourNum);
+                await game.settings.set('phone-module', 'fakeDate', dateInput?.value.trim() || '');
+                ui.notifications?.info("Время и дата сохранены.");
+                this._updateScreen(this._getSettingsHTML(owner));
                 return;
             }
             if (target.closest('#reset-all-phone-data-btn')) {
