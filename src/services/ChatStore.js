@@ -16,6 +16,22 @@ export class ChatStore {
     static normalizePhone(phone) {
         return (phone || "").replace(/\D/g, "");
     }
+    /**
+     * Приводит вручную введённый номер к единому виду "+1 (x-x-x) xxxx-xxx", если это похоже
+     * на американский номер (10 цифр, или 11 с кодом страны "1"). Если формат не распознан
+     * (например, явно нестандартный/международный номер) — возвращает как есть, без изменений.
+     */
+    static formatPhoneDisplay(raw) {
+        let digits = this.normalizePhone(raw);
+        if (digits.length === 10)
+            digits = "1" + digits;
+        if (digits.length !== 11)
+            return raw.trim();
+        const cc = digits[0];
+        const a = digits[1], b = digits[2], c = digits[3];
+        const rest = digits.slice(4);
+        return `+${cc} (${a}-${b}-${c}) ${rest.slice(0, 4)}-${rest.slice(4)}`;
+    }
     /** Данные по умолчанию для новых актеров */
     static get defaultData() {
         return {
@@ -222,6 +238,30 @@ export class ChatStore {
             return;
         }
         await actor.setFlag(this.MODULE_ID, this.FLAG_KEY, data);
+    }
+    /**
+     * Отправить сигнал звонка. Пишем ВСЕГДА в свой собственный флаг (ownerActorId — это
+     * актёр/режим ТЕКУЩЕГО пользователя), поэтому чужие права на запись никогда не нужны.
+     * Другие клиенты реагируют через хук updateActor/updateUser — тот же надёжный механизм,
+     * что уже используется для доставки сообщений (в отличие от кастомного сокет-канала,
+     * который, как выяснилось, не у всех доходит до других клиентов).
+     */
+    static async sendCallSignal(ownerActorId, signal) {
+        if (ownerActorId === "gm-admin") {
+            const user = game.user;
+            if (user?.isGM) {
+                await user.setFlag(this.MODULE_ID, "callSignal", signal);
+            }
+            return;
+        }
+        const actor = this.getActorInstance(ownerActorId);
+        if (!actor)
+            return;
+        // Это всегда СВОЙ собственный актёр текущего пользователя, поэтому прав на запись
+        // достаточно практически всегда — но на всякий случай, если вдруг нет (например,
+        // очень нестандартная настройка), тихо пробуем через обычный setFlag и не мучаемся
+        // с пересылкой ради простого сигнального флага.
+        await actor.setFlag(this.MODULE_ID, "callSignal", signal);
     }
     /** Отправить сообщение от текущего актера конкретному контакту */
     static async sendMessage(ownerActorId, contactId, text, isIncoming = false, location) {

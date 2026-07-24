@@ -42,6 +42,27 @@ export interface Identity {
     npcId?: string;     // есть, если за номером стоит "виртуальный" НПС Мастера без актёра
 }
 
+/**
+ * Сигнал звонка. ВАЖНО: каждый сигнал пишется на СВОЙ СОБСТВЕННЫЙ актёр того, кто его
+ * посылает (звонящий пишет "incoming" себе, отвечающий пишет "response" себе и т.д.) —
+ * благодаря этому для сигналов звонков никогда не нужны чужие права на запись, а другие
+ * клиенты просто слушают изменения ЛЮБОГО актёра через стандартный хук Foundry (тот же
+ * механизм, что уже надёжно работает для сообщений) и сверяют, относится ли сигнал к ним,
+ * по callId и полям адресата — а не пытаются писать друг другу напрямую через сокет
+ * (тот, как выяснилось, у части пользователей вообще не долетает до других клиентов).
+ */
+export interface CallSignal {
+    callId: string;
+    type: 'incoming' | 'response' | 'end';
+    timestamp: number;
+    callerName?: string;
+    callerAvatar?: string;
+    targetActorId?: string | null; // для 'incoming': кому реально звонят (настоящий актёр)
+    isNpcTarget?: boolean;          // для 'incoming': звонок безактёрному НПС (адресован ГМу)
+    npcContextName?: string;        // для 'incoming' + isNpcTarget: имя этого НПС
+    accepted?: boolean;             // для 'response'
+}
+
 export class ChatStore {
     public static readonly MODULE_ID = "phone-module";
     public static readonly FLAG_KEY = "phoneData";
@@ -62,6 +83,22 @@ export class ChatStore {
      */
     public static normalizePhone(phone: string | undefined | null): string {
         return (phone || "").replace(/\D/g, "");
+    }
+
+    /**
+     * Приводит вручную введённый номер к единому виду "+1 (x-x-x) xxxx-xxx", если это похоже
+     * на американский номер (10 цифр, или 11 с кодом страны "1"). Если формат не распознан
+     * (например, явно нестандартный/международный номер) — возвращает как есть, без изменений.
+     */
+    public static formatPhoneDisplay(raw: string): string {
+        let digits = this.normalizePhone(raw);
+        if (digits.length === 10) digits = "1" + digits;
+        if (digits.length !== 11) return raw.trim();
+
+        const cc = digits[0];
+        const a = digits[1], b = digits[2], c = digits[3];
+        const rest = digits.slice(4);
+        return `+${cc} (${a}-${b}-${c}) ${rest.slice(0, 4)}-${rest.slice(4)}`;
     }
 
     /** Данные по умолчанию для новых актеров */
@@ -300,6 +337,33 @@ export class ChatStore {
 
         await actor.setFlag(this.MODULE_ID, this.FLAG_KEY, data);
     }
+
+    /**
+     * Отправить сигнал звонка. Пишем ВСЕГДА в свой собственный флаг (ownerActorId — это
+     * актёр/режим ТЕКУЩЕГО пользователя), поэтому чужие права на запись никогда не нужны.
+     * Другие клиенты реагируют через хук updateActor/updateUser — тот же надёжный механизм,
+     * что уже используется для доставки сообщений (в отличие от кастомного сокет-канала,
+     * который, как выяснилось, не у всех доходит до других клиентов).
+     */
+    public static async sendCallSignal(ownerActorId: string, signal: CallSignal): Promise<void> {
+        if (ownerActorId === "gm-admin") {
+            const user = (game as any).user;
+            if (user?.isGM) {
+                await user.setFlag(this.MODULE_ID, "callSignal", signal);
+            }
+            return;
+        }
+
+        const actor = this.getActorInstance(ownerActorId);
+        if (!actor) return;
+
+        // Это всегда СВОЙ собственный актёр текущего пользователя, поэтому прав на запись
+        // достаточно практически всегда — но на всякий случай, если вдруг нет (например,
+        // очень нестандартная настройка), тихо пробуем через обычный setFlag и не мучаемся
+        // с пересылкой ради простого сигнального флага.
+        await actor.setFlag(this.MODULE_ID, "callSignal", signal);
+    }
+
 
     /** Отправить сообщение от текущего актера конкретному контакту */
     public static async sendMessage(

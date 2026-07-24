@@ -7,6 +7,17 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     private currentContactId: string | null = null;
     private npcInboxContext: { playerActorId: string; npcId: string } | null = null;
     private currentScreen: 'home' | 'messenger' | 'contacts' | 'settings' | 'gm-compose' | 'npc-inbox' = 'home';
+    private activeCall: {
+        callId: string;
+        role: 'caller' | 'callee';
+        otherName: string;
+        otherAvatar: string;
+        status: 'ringing' | 'connected';
+        connectedAt?: number;
+        npcContextName?: string; // для ГМа: "для НПС Аза" — уточнение, кому звонят
+    } | null = null;
+    private clockTickHandle: number | null = null;
+    private callTimerHandle: number | null = null;
 
     static override DEFAULT_OPTIONS = {
         id: "phone-app",
@@ -118,6 +129,17 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         if (this.currentContactId) {
             this._scrollToBottom();
         }
+
+        // Часы должны идти сами по себе, а не только когда что-то извне вызывает обновление
+        if (this.clockTickHandle === null) {
+            this.clockTickHandle = window.setInterval(() => {
+                const statusTimeEl = document.querySelector('.phone-status-bar .phone-time');
+                if (statusTimeEl) statusTimeEl.textContent = this._getCurrentTime();
+
+                const bigTimeEl = document.querySelector('.phone-big-time');
+                if (bigTimeEl) bigTimeEl.textContent = this._getCurrentTime();
+            }, 15000);
+        }
     }
 
     protected override _replaceHTML(
@@ -152,6 +174,10 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
     /** Строит HTML для того экрана, который сейчас должен быть открыт (чат, инбокс НПС, список и т.д.) */
     private async _computeCurrentScreenContent(owner: PhoneOwner): Promise<string> {
+        if (this.activeCall) {
+            return this._getCallScreenHTML();
+        }
+
         if (this.currentContactId) {
             const actorData = ChatStore.getActorData(owner.actorId);
             const contact = actorData.contacts.find(c => c.id === this.currentContactId);
@@ -182,16 +208,56 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     /**
      * Лёгкое обновление уже открытого окна телефона — напрямую переписывает содержимое
      * экрана, минуя стандартный цикл рендера Foundry (render()). Используется при получении
-     * сообщения по сокету: обычный render(false) не всегда надёжно обновляет уже открытое
-     * окно "на лету", а прямая перерисовка (как и при обычной навигации по приложению)
-     * работает стабильно.
+     * сообщения по сокету/изменении документа: обычный render(false) не всегда надёжно
+     * обновляет уже открытое окно "на лету", а прямая перерисовка работает стабильно.
+     *
+     * sourceActorId / sourceIsGmUser — откуда пришло изменение (передаётся хуками
+     * updateActor/updateUser). Если указано — проверяем, действительно ли это относится к
+     * тому, что сейчас на экране, и пропускаем обновление, если нет. Без этой проверки любое
+     * действие ЛЮБОГО игрока (сообщение совсем другому человеку, смена шрифта и т.п.)
+     * перерисовывало экран у ВСЕХ подряд — стирая набранный текст и вызывая "моргание"
+     * без всякой связи с собственным экраном.
      */
-    public async refreshCurrentScreen(): Promise<void> {
+    public async refreshCurrentScreen(sourceActorId?: string, sourceIsGmUser?: boolean): Promise<void> {
         const owner = ActorService.getCurrentOwner();
         if (!owner) return;
 
+        if (sourceActorId !== undefined) {
+            const relevant = sourceActorId === owner.actorId
+                || this.activeCall !== null
+                || ((game as any).user?.isGM && (this.currentScreen === 'npc-inbox' || this.currentScreen === 'gm-compose'));
+            if (!relevant) return;
+        } else if (sourceIsGmUser !== undefined) {
+            // Флаг какого-то ПОЛЬЗОВАТЕЛЯ (не актёра) — это либо справочник НПС/личные контакты
+            // ГМа (если sourceIsGmUser=true), либо чей-то личный (например, шрифт) флаг игрока.
+            // Первое касается только экранов самого ГМа, второе не касается вообще никого.
+            if (!sourceIsGmUser || !(game as any).user?.isGM) return;
+        }
+
+        // Сохраняем то, что человек уже успел напечатать, но ещё не отправил — иначе
+        // перерисовка экрана стирала бы набранный текст на середине слова.
+        const draftInput = (document.getElementById('chat-message-input') as HTMLInputElement | null)
+            || (document.getElementById('npc-inbox-input') as HTMLInputElement | null);
+        const draftValue = draftInput?.value || '';
+        const hadFocus = draftInput === document.activeElement;
+
         const content = await this._computeCurrentScreenContent(owner);
         this._updateScreen(content);
+
+        // Часы в самой верхней строке (статус-бар) не входят в #phone-screen и поэтому не
+        // обновляются вместе с остальным экраном — синхронизируем их отдельно, иначе они
+        // расходятся с часами на главном экране.
+        const statusTimeEl = document.querySelector('.phone-status-bar .phone-time');
+        if (statusTimeEl) statusTimeEl.textContent = this._getCurrentTime();
+
+        if (draftValue) {
+            const newInput = (document.getElementById('chat-message-input') as HTMLInputElement | null)
+                || (document.getElementById('npc-inbox-input') as HTMLInputElement | null);
+            if (newInput) {
+                newInput.value = draftValue;
+                if (hadFocus) newInput.focus();
+            }
+        }
 
         if (this.currentContactId || this.npcInboxContext) {
             this._scrollToBottom();
@@ -444,6 +510,163 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         this._updateScreen(this._getNpcInboxThreadHTML(playerActorId, npcId));
     }
 
+    /** Экран звонка — рендерится вместо чего угодно другого, пока activeCall не пуст */
+    private _getCallScreenHTML(): string {
+        const call = this.activeCall;
+        if (!call) return '';
+
+        if (call.status === 'connected') {
+            return `
+                <div class="call-screen" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: 20px; text-align: center;">
+                    <img src="${call.otherAvatar}" style="width: 90px; height: 90px; border-radius: 50%; object-fit: cover; margin-bottom: 16px; border: 2px solid #22c55e;">
+                    <h2 style="margin: 0 0 4px 0; color: #fff;">${call.otherName}</h2>
+                    <p style="color: #888; font-size: 12px; margin: 0 0 20px 0;">Идёт разговор</p>
+                    <div id="call-timer" style="font-size: 20px; color: #22c55e; font-weight: 600; margin-bottom: 30px;">00:00</div>
+                    <button id="end-call-btn" style="background: #ef4444; color: #fff; border: none; border-radius: 50%; width: 56px; height: 56px; font-size: 20px; cursor: pointer;">
+                        <i class="fa-solid fa-phone-slash"></i>
+                    </button>
+                </div>
+            `;
+        }
+
+        // status === 'ringing'
+        if (call.role === 'caller') {
+            return `
+                <div class="call-screen" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: 20px; text-align: center;">
+                    <img src="${call.otherAvatar}" style="width: 90px; height: 90px; border-radius: 50%; object-fit: cover; margin-bottom: 16px; animation: callPulse 1.5s infinite;">
+                    <h2 style="margin: 0 0 4px 0; color: #fff;">${call.otherName}</h2>
+                    <p style="color: #888; font-size: 12px; margin: 0 0 30px 0;">Идёт вызов...</p>
+                    <button id="cancel-call-btn" style="background: #ef4444; color: #fff; border: none; border-radius: 50%; width: 56px; height: 56px; font-size: 20px; cursor: pointer;">
+                        <i class="fa-solid fa-phone-slash"></i>
+                    </button>
+                </div>
+            `;
+        }
+
+        // role === 'callee', ringing — входящий звонок
+        return `
+            <div class="call-screen" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; padding: 20px; text-align: center;">
+                <img src="${call.otherAvatar}" style="width: 90px; height: 90px; border-radius: 50%; object-fit: cover; margin-bottom: 16px; animation: callPulse 1.5s infinite;">
+                <h2 style="margin: 0 0 4px 0; color: #fff;">Звонок от ${call.otherName}${call.npcContextName ? ` (${call.npcContextName})` : ''}</h2>
+                <p style="color: #888; font-size: 12px; margin: 0 0 30px 0;">Входящий вызов...</p>
+                <div style="display: flex; gap: 30px;">
+                    <button id="decline-call-btn" style="background: #ef4444; color: #fff; border: none; border-radius: 50%; width: 56px; height: 56px; font-size: 20px; cursor: pointer;">
+                        <i class="fa-solid fa-phone-slash"></i>
+                    </button>
+                    <button id="accept-call-btn" style="background: #22c55e; color: #fff; border: none; border-radius: 50%; width: 56px; height: 56px; font-size: 20px; cursor: pointer;">
+                        <i class="fa-solid fa-phone"></i>
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
+    private _startCallTimer(): void {
+        this._stopCallTimer();
+        this.callTimerHandle = window.setInterval(() => {
+            const el = document.getElementById('call-timer');
+            if (el && this.activeCall?.connectedAt) {
+                const elapsed = Math.floor((Date.now() - this.activeCall.connectedAt) / 1000);
+                const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
+                const ss = String(elapsed % 60).padStart(2, '0');
+                el.textContent = `${mm}:${ss}`;
+            }
+        }, 1000);
+    }
+
+    private _stopCallTimer(): void {
+        if (this.callTimerHandle !== null) {
+            window.clearInterval(this.callTimerHandle);
+            this.callTimerHandle = null;
+        }
+    }
+
+    private async _clearActiveCallAndRefresh(): Promise<void> {
+        this._stopCallTimer();
+        this.activeCall = null;
+        this.refreshCurrentScreen();
+    }
+
+    /** Инициировать звонок контакту из книжки контактов */
+    private async _handleInitiateCall(contact: Contact, owner: PhoneOwner): Promise<void> {
+        if (!contact.phone) {
+            ui.notifications?.warn("У этого контакта не указан номер телефона — звонок невозможен.");
+            return;
+        }
+
+        const identity = ChatStore.resolveIdentityByPhone(contact.phone);
+        if (!identity) {
+            ui.notifications?.warn(`Не удалось найти владельца номера ${contact.phone}.`);
+            return;
+        }
+
+        const callId = `call-${Date.now()}`;
+        this.activeCall = {
+            callId,
+            role: 'caller',
+            otherName: contact.name,
+            otherAvatar: contact.avatar,
+            status: 'ringing'
+        };
+        this._updateScreen(this._getCallScreenHTML());
+
+        const callPayload = {
+            callId,
+            type: 'incoming' as const,
+            timestamp: Date.now(),
+            callerName: owner.name,
+            callerAvatar: owner.avatar,
+            targetActorId: identity.actorId || null,
+            isNpcTarget: !!identity.npcId,
+            npcContextName: identity.npcId ? identity.name : undefined
+        };
+        console.error("Phone Module | Отправляю сигнал звонка (через флаг):", callPayload);
+
+        await ChatStore.sendCallSignal(owner.actorId, callPayload as any);
+    }
+
+    /** Вызывается извне (из phone.ts), когда пришёл сокет-сигнал о звонке нам */
+    public showIncomingCall(info: { callId: string; callerName: string; callerAvatar: string; npcContextName?: string }): void {
+        this.activeCall = {
+            callId: info.callId,
+            role: 'callee',
+            otherName: info.callerName,
+            otherAvatar: info.callerAvatar,
+            status: 'ringing',
+            npcContextName: info.npcContextName
+        };
+        this.refreshCurrentScreen();
+    }
+
+    /** Вызывается извне — ответ на наш исходящий звонок (принят/отклонён) */
+    public handleCallResponse(callId: string, accepted: boolean): void {
+        if (!this.activeCall || this.activeCall.callId !== callId || this.activeCall.role !== 'caller') return;
+
+        if (accepted) {
+            this.activeCall.status = 'connected';
+            this.activeCall.connectedAt = Date.now();
+            this._startCallTimer();
+            this.refreshCurrentScreen();
+        } else {
+            ui.notifications?.info(`📞 ${this.activeCall.otherName} отклонил(а) звонок.`);
+            this._clearActiveCallAndRefresh();
+        }
+    }
+
+    /** Вызывается извне — звонок завершён или отменён с другой стороны */
+    public handleCallEndedRemotely(callId: string): void {
+        if (!this.activeCall || this.activeCall.callId !== callId) return;
+        this._clearActiveCallAndRefresh();
+    }
+
+    protected override _onClose(options: Record<string, unknown>): void {
+        this._stopCallTimer();
+        if (this.clockTickHandle !== null) {
+            window.clearInterval(this.clockTickHandle);
+            this.clockTickHandle = null;
+        }
+    }
+
     private _getSettingsHTML(owner: PhoneOwner): string {
         const isGM = (game as any).user?.isGM;
         const playerActors = isGM ? ActorService.getPlayerActors() : [];
@@ -609,6 +832,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     </div>
                 </div>
                 <div style="display: flex; gap: 8px;">
+                    <button class="call-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #22c55e; cursor: pointer;"><i class="fa-solid fa-phone"></i></button>
                     <button class="start-chat-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #2563eb; cursor: pointer;"><i class="fa-solid fa-comment"></i></button>
                     <button class="delete-contact-btn" data-contact-id="${contact.id}" data-contact-name="${contact.name}" style="background: none; border: none; color: #ef4444; cursor: pointer;"><i class="fa-solid fa-trash"></i></button>
                 </div>
@@ -748,8 +972,12 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
         html.addEventListener('click', async (e) => {
             const target = e.target as HTMLElement;
+            console.error("Phone Module | Клик по телефону, target:", target, "class:", target?.className);
             const owner = ActorService.getCurrentOwner();
-            if (!owner) return;
+            if (!owner) {
+                console.error("Phone Module | owner не определён — клик проигнорирован");
+                return;
+            }
 
             const appBtn = target.closest('.phone-app-icon') as HTMLElement;
             if (appBtn) {
@@ -895,6 +1123,72 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     await this._handleResetAllData();
                     const refreshedOwner = ActorService.getCurrentOwner();
                     if (refreshedOwner) this._updateScreen(this._getSettingsHTML(refreshedOwner));
+                }
+                return;
+            }
+
+            const callBtn = target.closest('.call-contact-btn') as HTMLElement;
+            if (callBtn) {
+                console.error("Phone Module | Клик по кнопке звонка обнаружен, contactId:", callBtn.dataset.contactId);
+                const contactId = callBtn.dataset.contactId;
+                if (contactId) {
+                    const actorData = ChatStore.getActorData(owner.actorId);
+                    const contact = actorData.contacts.find(c => c.id === contactId);
+                    console.error("Phone Module | Найден контакт для звонка:", contact);
+                    if (contact) await this._handleInitiateCall(contact, owner);
+                }
+                return;
+            }
+
+            if (target.closest('#cancel-call-btn')) {
+                if (this.activeCall) {
+                    await ChatStore.sendCallSignal(owner.actorId, {
+                        callId: this.activeCall.callId,
+                        type: 'end',
+                        timestamp: Date.now()
+                    } as any);
+                    await this._clearActiveCallAndRefresh();
+                }
+                return;
+            }
+
+            if (target.closest('#accept-call-btn')) {
+                if (this.activeCall) {
+                    this.activeCall.status = 'connected';
+                    this.activeCall.connectedAt = Date.now();
+                    this._startCallTimer();
+                    await ChatStore.sendCallSignal(owner.actorId, {
+                        callId: this.activeCall.callId,
+                        type: 'response',
+                        timestamp: Date.now(),
+                        accepted: true
+                    } as any);
+                    this._updateScreen(this._getCallScreenHTML());
+                }
+                return;
+            }
+
+            if (target.closest('#decline-call-btn')) {
+                if (this.activeCall) {
+                    await ChatStore.sendCallSignal(owner.actorId, {
+                        callId: this.activeCall.callId,
+                        type: 'response',
+                        timestamp: Date.now(),
+                        accepted: false
+                    } as any);
+                    await this._clearActiveCallAndRefresh();
+                }
+                return;
+            }
+
+            if (target.closest('#end-call-btn')) {
+                if (this.activeCall) {
+                    await ChatStore.sendCallSignal(owner.actorId, {
+                        callId: this.activeCall.callId,
+                        type: 'end',
+                        timestamp: Date.now()
+                    } as any);
+                    await this._clearActiveCallAndRefresh();
                 }
                 return;
             }
@@ -1080,6 +1374,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
         const name = nameInput.value.trim();
         let phone = phoneInput?.value.trim();
+        if (phone) phone = ChatStore.formatPhoneDisplay(phone);
         const avatar = avatarInput?.value.trim() || "icons/svg/mystery-man.svg";
         const note = noteInput?.value.trim();
         const isNPC = isNpcCheckbox ? isNpcCheckbox.checked : false;
