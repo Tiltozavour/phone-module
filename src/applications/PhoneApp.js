@@ -23,7 +23,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     async _renderHTML(context, options) {
         const owner = ActorService.getCurrentOwner();
         const phoneContainer = document.createElement("div");
-        phoneContainer.className = "phone-wrapper";
+        const theme = ActorService.getPhoneTheme();
+        phoneContainer.className = `phone-wrapper phone-theme-${theme}`;
         phoneContainer.style.setProperty('--phone-font', ActorService.getFont());
         if (!owner) {
             phoneContainer.innerHTML = `
@@ -49,7 +50,33 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             </div>
 
             <div class="phone-nav-bar">
-                <button class="phone-home-btn" id="phone-home-btn" title="Home"></button>
+                ${(theme === 'buttons' || theme === 'buttons-black') ? `
+                    <div class="flipphone-dpad-row">
+                        <button class="flipphone-softkey flipphone-softkey-green" id="flip-green-btn"><i class="fa-solid fa-phone"></i></button>
+                        <div class="flipphone-dpad">
+                            <div class="flipphone-dpad-btn up"></div>
+                            <div class="flipphone-dpad-btn down"></div>
+                            <div class="flipphone-dpad-btn left"></div>
+                            <div class="flipphone-dpad-btn right"></div>
+                            <button class="flipphone-dpad-ok" id="phone-home-btn" title="Home">OK</button>
+                        </div>
+                        <button class="flipphone-softkey flipphone-softkey-red" id="flip-red-btn"><i class="fa-solid fa-phone-slash"></i></button>
+                    </div>
+                    <div class="flipphone-keypad">
+                        <button class="flipphone-key" data-digit="1">1<span>∞</span></button>
+                        <button class="flipphone-key" data-digit="2">2<span>ABC</span></button>
+                        <button class="flipphone-key" data-digit="3">3<span>DEF</span></button>
+                        <button class="flipphone-key" data-digit="4">4<span>GHI</span></button>
+                        <button class="flipphone-key" data-digit="5">5<span>JKL</span></button>
+                        <button class="flipphone-key" data-digit="6">6<span>MNO</span></button>
+                        <button class="flipphone-key" data-digit="7">7<span>PQRS</span></button>
+                        <button class="flipphone-key" data-digit="8">8<span>TUV</span></button>
+                        <button class="flipphone-key" data-digit="9">9<span>WXYZ</span></button>
+                        <button class="flipphone-key" data-digit="*">*</button>
+                        <button class="flipphone-key" data-digit="0">0<span>+</span></button>
+                        <button class="flipphone-key" data-digit="#">#</button>
+                    </div>
+                ` : `<button class="phone-home-btn" id="phone-home-btn" title="Home"></button>`}
             </div>
         `;
         this._attachEventListeners(phoneContainer);
@@ -235,13 +262,20 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const totalUnread = actorData.contacts.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
         const isGM = game.user?.isGM;
         const pendingNpcReplies = isGM ? this._collectNpcThreads().filter(t => t.needsReply).length : 0;
+        const theme = ActorService.getPhoneTheme();
+        const clockBlock = `
+            <div class="phone-clock-widget">
+                <h1 class="phone-big-time">${this._getCurrentTime()}</h1>
+                ${this._getCurrentDate() ? `<p class="phone-date">${this._getCurrentDate()}</p>` : ''}
+                ${isGM ? `<p class="phone-date" style="opacity: 0.6; font-size: 11px;">${owner.name}</p>` : ''}
+            </div>
+        `;
+        // Приложения остаются ярлыками (сеткой иконок) во всех темах, включая
+        // "Кнопочный телефон" — там теперь отличается только физическое "железо"
+        // (D-pad, кнопки, клавиатура), а не раскладка самих приложений.
         return `
             <div class="phone-home-screen">
-                <div class="phone-clock-widget">
-                    <h1 class="phone-big-time">${this._getCurrentTime()}</h1>
-                    ${this._getCurrentDate() ? `<p class="phone-date">${this._getCurrentDate()}</p>` : ''}
-                    ${game.user?.isGM ? `<p class="phone-date" style="opacity: 0.6; font-size: 11px;">${owner.name}</p>` : ''}
-                </div>
+                ${clockBlock}
 
                 <div class="phone-app-grid">
                     <button class="phone-app-icon" data-app="messenger" style="position: relative;">
@@ -275,7 +309,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                         <span>Настройки</span>
                     </button>
 
-                    ${game.user?.isGM ? `
+                    ${isGM ? `
                     <button class="phone-app-icon" data-app="gm-compose">
                         <div class="icon-bg" style="background: linear-gradient(135deg, #f59e0b, #d97706);">
                             <i class="fa-solid fa-mask"></i>
@@ -347,6 +381,9 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
                 <button id="gm-compose-send-btn" style="background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 10px; font-size: 13px; cursor: pointer;">
                     <i class="fa-solid fa-paper-plane"></i> Отправить
+                </button>
+                <button id="gm-compose-call-btn" style="background: #22c55e; color: #fff; border: none; border-radius: 8px; padding: 10px; font-size: 13px; cursor: pointer;">
+                    <i class="fa-solid fa-phone"></i> Позвонить
                 </button>
             </div>
         `;
@@ -451,6 +488,41 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         this._updateScreen(this._getNpcInboxThreadHTML(playerActorId, npcId));
     }
     /** Экран звонка — рендерится вместо чего угодно другого, пока activeCall не пуст */
+    async _doAcceptCall(owner) {
+        if (!this.activeCall)
+            return;
+        this.activeCall.status = 'connected';
+        this.activeCall.connectedAt = Date.now();
+        this._startCallTimer();
+        await ChatStore.sendCallSignal(owner.actorId, {
+            callId: this.activeCall.callId,
+            type: 'response',
+            timestamp: Date.now(),
+            accepted: true
+        });
+        this._updateScreen(this._getCallScreenHTML());
+    }
+    async _doDeclineCall(owner) {
+        if (!this.activeCall)
+            return;
+        await ChatStore.sendCallSignal(owner.actorId, {
+            callId: this.activeCall.callId,
+            type: 'response',
+            timestamp: Date.now(),
+            accepted: false
+        });
+        await this._clearActiveCallAndRefresh();
+    }
+    async _doEndOrCancelCall(owner) {
+        if (!this.activeCall)
+            return;
+        await ChatStore.sendCallSignal(owner.actorId, {
+            callId: this.activeCall.callId,
+            type: 'end',
+            timestamp: Date.now()
+        });
+        await this._clearActiveCallAndRefresh();
+    }
     _getCallScreenHTML() {
         const call = this.activeCall;
         if (!call)
@@ -599,6 +671,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const playerActors = isGM ? ActorService.getPlayerActors() : [];
         const currentSelectedId = ActorService.getGMSelectedActorId();
         const currentFont = ActorService.getFont();
+        const theme = ActorService.getPhoneTheme();
         const availableFonts = ActorService.getAvailableFonts();
         const gmSettingsBlock = isGM ? `
             <div class="settings-group" style="margin: 8px; background: rgba(255,255,255,0.05); padding: 8px; border-radius: 10px;">
@@ -664,6 +737,17 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     <select id="phone-font-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 6px; font-size: 11px;">
                         ${availableFonts.map(f => `<option value="${f.font}" ${f.font === currentFont ? 'selected' : ''}>${f.name}</option>`).join('')}
                     </select>
+                </div>
+
+                <div class="settings-group" style="background: rgba(255,255,255,0.05); padding: 8px; border-radius: 10px; margin: 8px;">
+                    <label style="font-size: 12px; color: #aaa; display: block; margin: 8px;">Модель телефона</label>
+                    <select id="phone-theme-select" style="width: 100%; background: #1a1a1a; color: #fff; border: 1px solid #444; border-radius: 6px; padding: 6px; font-size: 11px;">
+                        <option value="smartphone" ${theme === 'smartphone' ? 'selected' : ''}>Смартфон</option>
+                        <option value="matrix" ${theme === 'matrix' ? 'selected' : ''}>Матрица</option>
+                        <option value="buttons" ${theme === 'buttons' ? 'selected' : ''}>Кнопочный телефон (серебристый)</option>
+                        <option value="buttons-black" ${theme === 'buttons-black' ? 'selected' : ''}>Кнопочный телефон (чёрный)</option>
+                    </select>
+                    <p style="font-size: 10px; color: #888; margin: 6px 4px 2px;">Это личная настройка — у каждого игрока может быть свой стиль, не влияет на остальных.</p>
                 </div>
 
                 ${gmSettingsBlock}
@@ -772,7 +856,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
                     <div class="form-group">
                         <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-phone"></i> Номер телефона</label>
-                        <input type="text" id="new-contact-phone" placeholder="Необязательно (например: 555-0199)" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
+                        <input type="text" id="new-contact-phone" class="phone-number-field" placeholder="Необязательно (например: 555-0199)" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
                     </div>
 
                     <div class="form-group">
@@ -945,6 +1029,10 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 await this._handleGmComposeSend(owner);
                 return;
             }
+            if (target.closest('#gm-compose-call-btn')) {
+                await this._handleGmComposeCall(owner);
+                return;
+            }
             if (target.closest('#open-import-contact-btn')) {
                 this.currentScreen = 'contacts';
                 this._updateScreen(this._getImportContactHTML(owner));
@@ -1034,51 +1122,63 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 return;
             }
             if (target.closest('#cancel-call-btn')) {
-                if (this.activeCall) {
-                    await ChatStore.sendCallSignal(owner.actorId, {
-                        callId: this.activeCall.callId,
-                        type: 'end',
-                        timestamp: Date.now()
-                    });
-                    await this._clearActiveCallAndRefresh();
-                }
+                await this._doEndOrCancelCall(owner);
                 return;
             }
             if (target.closest('#accept-call-btn')) {
-                if (this.activeCall) {
-                    this.activeCall.status = 'connected';
-                    this.activeCall.connectedAt = Date.now();
-                    this._startCallTimer();
-                    await ChatStore.sendCallSignal(owner.actorId, {
-                        callId: this.activeCall.callId,
-                        type: 'response',
-                        timestamp: Date.now(),
-                        accepted: true
-                    });
-                    this._updateScreen(this._getCallScreenHTML());
-                }
+                await this._doAcceptCall(owner);
                 return;
             }
             if (target.closest('#decline-call-btn')) {
-                if (this.activeCall) {
-                    await ChatStore.sendCallSignal(owner.actorId, {
-                        callId: this.activeCall.callId,
-                        type: 'response',
-                        timestamp: Date.now(),
-                        accepted: false
-                    });
-                    await this._clearActiveCallAndRefresh();
-                }
+                await this._doDeclineCall(owner);
                 return;
             }
             if (target.closest('#end-call-btn')) {
+                await this._doEndOrCancelCall(owner);
+                return;
+            }
+            // Физическая зелёная кнопка (крестовина) — принять звонок, если сейчас именно
+            // входящий вызов и ждёт ответа; в остальных случаях ничего не делает
+            if (target.closest('#flip-green-btn')) {
+                if (this.activeCall?.role === 'callee' && this.activeCall.status === 'ringing') {
+                    await this._doAcceptCall(owner);
+                }
+                return;
+            }
+            // Физическая красная кнопка — сбросить/отклонить/завершить звонок, если он есть;
+            // если звонка нет вообще — работает как обычная кнопка "Домой" (как на настоящих
+            // кнопочных телефонах, где красная кнопка возвращает на главный экран)
+            if (target.closest('#flip-red-btn')) {
                 if (this.activeCall) {
-                    await ChatStore.sendCallSignal(owner.actorId, {
-                        callId: this.activeCall.callId,
-                        type: 'end',
-                        timestamp: Date.now()
-                    });
-                    await this._clearActiveCallAndRefresh();
+                    if (this.activeCall.status === 'connected') {
+                        await this._doEndOrCancelCall(owner);
+                    }
+                    else if (this.activeCall.role === 'callee') {
+                        await this._doDeclineCall(owner);
+                    }
+                    else {
+                        await this._doEndOrCancelCall(owner);
+                    }
+                }
+                else {
+                    this.currentContactId = null;
+                    this.npcInboxContext = null;
+                    this.currentScreen = 'home';
+                    this._updateScreen(this._getHomeScreenHTML(owner));
+                }
+                return;
+            }
+            // Цифровая клавиатура кнопочного телефона — рабочая, но только когда в фокусе
+            // именно поле для ввода номера (например "Номер телефона" при добавлении контакта).
+            // В любом другом месте это просто декорация корпуса, как и договаривались.
+            const keypadKey = target.closest('.flipphone-key');
+            if (keypadKey) {
+                const digit = keypadKey.dataset.digit;
+                const active = document.activeElement;
+                if (digit && active && active.classList.contains('phone-number-field')) {
+                    const input = active;
+                    input.value += digit;
+                    input.focus();
                 }
                 return;
             }
@@ -1163,6 +1263,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 ActorService.setFont(fontValue);
                 return;
             }
+            if (target.id === 'phone-theme-select') {
+                const themeValue = target.value;
+                ActorService.setPhoneTheme(themeValue);
+                // "Кнопочный телефон" меняет саму разметку экранов (меню вместо сетки
+                // иконок), а не только цвета — поэтому нужен полный перерендер.
+                this.render(true);
+                return;
+            }
             if (target.id === 'gm-switch-actor-select') {
                 const select = target;
                 ActorService.setGMSelectedActor(select.value || null);
@@ -1205,6 +1313,37 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             await user.unsetFlag("phone-module", "gmAdminPhoneData");
         }
         ui.notifications?.info(`Готово! Очищено актёров: ${count}. Список НПС и адресная книга ГМа сброшены.`);
+    }
+    async _handleGmComposeCall(owner) {
+        const npcSelect = document.getElementById("gm-compose-npc");
+        const targetSelect = document.getElementById("gm-compose-target");
+        if (!npcSelect || !targetSelect || !targetSelect.value) {
+            ui.notifications?.warn("Выберите НПС и игрока перед звонком!");
+            return;
+        }
+        const npc = ChatStore.getGlobalNPCList().find((n) => n.id === npcSelect.value);
+        const targetActorId = targetSelect.value;
+        if (!npc || !targetActorId)
+            return;
+        const targetActor = game.actors?.get(targetActorId);
+        const callId = `call-${Date.now()}`;
+        this.activeCall = {
+            callId,
+            role: 'caller',
+            otherName: targetActor?.name || 'Игрок',
+            otherAvatar: targetActor?.img || 'icons/svg/mystery-man.svg',
+            status: 'ringing'
+        };
+        this._updateScreen(this._getCallScreenHTML());
+        await ChatStore.sendCallSignal(owner.actorId, {
+            callId,
+            type: 'incoming',
+            timestamp: Date.now(),
+            callerName: npc.name,
+            callerAvatar: npc.avatar,
+            targetActorId,
+            isNpcTarget: false
+        });
     }
     async _handleGmComposeSend(owner) {
         const npcSelect = document.getElementById("gm-compose-npc");

@@ -43,6 +43,53 @@
     user-select: none;
 }
 
+/* ============================================================
+   ТЕМА: МАТРИЦА — это просто зелёный монохромный ЖК-фильтр поверх
+   ОБЫЧНОГО смартфона (силуэт, вырез камеры и раскладка не меняются) —
+   в отличие от «Кнопочного», который меняет сам корпус на физический.
+   Личная настройка каждого игрока (Настройки → Модель телефона).
+   ============================================================ */
+
+.phone-theme-matrix .phone-status-bar {
+    background: #0a0f0a !important;
+    border-bottom: 1px solid #1a3a1a;
+}
+
+.phone-theme-matrix .phone-status-bar,
+.phone-theme-matrix .phone-status-bar * {
+    font-family: "Courier New", Courier, monospace !important;
+    color: #4ade80 !important;
+}
+
+/* Сам экран — тот же смартфонный силуэт, просто перекрашенный фильтром */
+.phone-theme-matrix .phone-screen {
+    margin: 0 !important;
+
+    /* Главный трюк: перекрашиваем ВСЁ содержимое экрана разом фильтром — так не нужно
+       переопределять сотни инлайн-стилей внутри каждого отдельного экрана приложения.
+       Получаем характерный монохромно-зелёный вид старого ЖК-дисплея. */
+    filter: sepia(0.55) hue-rotate(50deg) saturate(2.2) brightness(0.92) contrast(1.05);
+}
+
+.phone-theme-matrix .phone-screen,
+.phone-theme-matrix .phone-screen * {
+    font-family: "Courier New", Courier, monospace !important;
+    text-shadow: none !important;
+}
+
+.phone-theme-matrix .phone-nav-bar {
+    background: #0a0f0a !important;
+    border-top: 1px solid #1a3a1a;
+}
+
+.phone-theme-matrix .phone-home-btn {
+    background: #143a1a !important;
+    border: 1px solid #2d5a2d !important;
+}
+
+/* Тема "Кнопочный телефон" вынесена в отдельный файл: phone-buttons-theme.css
+   (не хотим мешать в одну кучу — там довольно много разметки под физическую клавиатуру) */
+
 /* "Челка" или вырез камеры (notch) - для реализма */
 .phone-wrapper::before {
     content: '';

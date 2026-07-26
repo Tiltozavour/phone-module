@@ -42,6 +42,32 @@ export class ActorService {
     }
 
     /**
+     * Стиль ("скин") телефона — личная настройка каждого пользователя, а не общая для всех.
+     * Это специально сделано per-user (как и шрифт), а не глобальной настройкой мира —
+     * у разных игроков разные персонажи, кому-то нужен смартфон, кому-то кнопочный телефон,
+     * и это не должно быть общим на все столы сразу.
+     */
+    public static getPhoneTheme(): string {
+        try {
+            const theme = (game as any).user?.getFlag("phone-module", "phoneTheme");
+            return theme || "smartphone";
+        } catch (e) {
+            return "smartphone";
+        }
+    }
+
+    public static async setPhoneTheme(theme: string): Promise<void> {
+        try {
+            const user = (game as any).user;
+            if (user) {
+                await user.setFlag("phone-module", "phoneTheme", theme);
+            }
+        } catch (e) {
+            console.error("Phone Module | Ошибка при сохранении темы:", e);
+        }
+    }
+
+    /**
      * Узнать, привязан ли к этому актёру отдельный актёр-"прокладка", на котором физически
      * хранится номер телефона и переписка (вместо боевого листа персонажа).
      */

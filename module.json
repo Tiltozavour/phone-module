@@ -19,9 +19,10 @@
     "phone.js"
   ],
 
-  "styles": [
-    "styles/phone.css"
-  ],
+ "styles": [
+    "styles/phone.css",
+    "styles/phoneButtonsTheme.css"
+],
 
   "manifest": "module.json",
 
