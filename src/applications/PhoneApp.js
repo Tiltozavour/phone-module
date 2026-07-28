@@ -64,18 +64,18 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                         <button class="flipphone-softkey flipphone-softkey-red" id="flip-red-btn"><i class="fa-solid fa-phone-slash"></i></button>
                     </div>
                     <div class="flipphone-keypad">
-                        <button class="flipphone-key" data-digit="1">1<span>∞</span></button>
-                        <button class="flipphone-key" data-digit="2">2<span>ABC</span></button>
-                        <button class="flipphone-key" data-digit="3">3<span>DEF</span></button>
-                        <button class="flipphone-key" data-digit="4">4<span>GHI</span></button>
-                        <button class="flipphone-key" data-digit="5">5<span>JKL</span></button>
-                        <button class="flipphone-key" data-digit="6">6<span>MNO</span></button>
-                        <button class="flipphone-key" data-digit="7">7<span>PQRS</span></button>
-                        <button class="flipphone-key" data-digit="8">8<span>TUV</span></button>
-                        <button class="flipphone-key" data-digit="9">9<span>WXYZ</span></button>
-                        <button class="flipphone-key" data-digit="*">*</button>
-                        <button class="flipphone-key" data-digit="0">0<span>+</span></button>
-                        <button class="flipphone-key" data-digit="#">#</button>
+                        <button class="flipphone-key" data-digit="1"><span class="flipphone-key-digit">1</span><span class="flipphone-key-sub">∞</span></button>
+                        <button class="flipphone-key" data-digit="2"><span class="flipphone-key-digit">2</span><span class="flipphone-key-sub">ABC</span></button>
+                        <button class="flipphone-key" data-digit="3"><span class="flipphone-key-digit">3</span><span class="flipphone-key-sub">DEF</span></button>
+                        <button class="flipphone-key" data-digit="4"><span class="flipphone-key-digit">4</span><span class="flipphone-key-sub">GHI</span></button>
+                        <button class="flipphone-key" data-digit="5"><span class="flipphone-key-digit">5</span><span class="flipphone-key-sub">JKL</span></button>
+                        <button class="flipphone-key" data-digit="6"><span class="flipphone-key-digit">6</span><span class="flipphone-key-sub">MNO</span></button>
+                        <button class="flipphone-key" data-digit="7"><span class="flipphone-key-digit">7</span><span class="flipphone-key-sub">PQRS</span></button>
+                        <button class="flipphone-key" data-digit="8"><span class="flipphone-key-digit">8</span><span class="flipphone-key-sub">TUV</span></button>
+                        <button class="flipphone-key" data-digit="9"><span class="flipphone-key-digit">9</span><span class="flipphone-key-sub">WXYZ</span></button>
+                        <button class="flipphone-key" data-digit="*"><span class="flipphone-key-digit">*</span></button>
+                        <button class="flipphone-key" data-digit="0"><span class="flipphone-key-digit">0</span><span class="flipphone-key-sub">+</span></button>
+                        <button class="flipphone-key" data-digit="#"><span class="flipphone-key-digit">#</span></button>
                     </div>
                 ` : `<button class="phone-home-btn" id="phone-home-btn" title="Home"></button>`}
             </div>
