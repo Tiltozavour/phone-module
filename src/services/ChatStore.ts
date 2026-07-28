@@ -1,10 +1,3 @@
-export interface LocationData {
-    latitude: number;
-    longitude: number;
-    label?: string;      // Например: "Клуб Жаннет", "Кладбище Мон-Руаяль"
-    address?: string;
-}
-
 export interface Message {
     id: string;
     senderId: string;
@@ -12,7 +5,8 @@ export interface Message {
     text: string;
     timestamp: string;
     isIncoming: boolean;
-    location?: LocationData; // Геопозиция, если прикреплена к сообщению
+    edited?: boolean;   // отредактировано (после отправки)
+    deleted?: boolean;  // удалено — текст скрыт, показывается плашка "Сообщение удалено"
 }
 
 export interface Contact {
@@ -24,7 +18,6 @@ export interface Contact {
     note?: string;       // Заметка к контакту
     lastMessage?: string;// Последнее сообщение для превью
     actorId?: string;    // ID актера в Foundry
-    lastLocation?: LocationData; // Последнее известное гео контакта
     unreadCount?: number; // Сколько непрочитанных сообщений в этом чате
 }
 
@@ -57,6 +50,7 @@ export interface CallSignal {
     timestamp: number;
     callerName?: string;
     callerAvatar?: string;
+    callerPhone?: string;           // для 'incoming': номер звонящего — нужен, чтобы записать пропущенный вызов в правильную переписку
     targetActorId?: string | null; // для 'incoming': кому реально звонят (настоящий актёр)
     isNpcTarget?: boolean;          // для 'incoming': звонок безактёрному НПС (адресован ГМу)
     npcContextName?: string;        // для 'incoming' + isNpcTarget: имя этого НПС
@@ -103,48 +97,7 @@ export class ChatStore {
 
     /** Данные по умолчанию для новых актеров */
     private static get defaultData(): ActorPhoneData {
-        return {
-            contacts: [
-                {
-                    id: "jack-toreador",
-                    name: "Джек (Тореадор)",
-                    phone: "555-0192",
-                    avatar: "icons/svg/mystery-man.svg",
-                    isNPC: true,
-                    lastMessage: "Жду тебя возле Клуб Жаннет.",
-                    lastLocation: {
-                        latitude: 45.5017,
-                        longitude: -73.5673,
-                        label: "Клуб Жаннет"
-                    }
-                }
-            ],
-            messages: {
-                "jack-toreador": [
-                    {
-                        id: "m1",
-                        senderId: "jack-toreador",
-                        senderName: "Джек",
-                        text: "Привет! Есть разговор не для чужих ушей.",
-                        timestamp: "22:15",
-                        isIncoming: true
-                    },
-                    {
-                        id: "m2",
-                        senderId: "jack-toreador",
-                        senderName: "Джек",
-                        text: "Скидываю метку, жду тебя.",
-                        timestamp: "22:16",
-                        isIncoming: true,
-                        location: {
-                            latitude: 45.5017,
-                            longitude: -73.5673,
-                            label: "Клуб Жаннет"
-                        }
-                    }
-                ]
-            }
-        };
+        return { contacts: [], messages: {} };
     }
 
     /** Пустые данные для нового "виртуального" телефона (например, gm-admin без сохранений) */
@@ -222,7 +175,7 @@ export class ChatStore {
         from: Identity,
         toPhone: string,
         text: string,
-        location?: LocationData
+        sharedId?: string
     ): Promise<{ delivered: boolean; targetId?: string }> {
         const target = this.resolveIdentityByPhone(toPhone);
         if (!target) {
@@ -252,20 +205,17 @@ export class ChatStore {
 
             const now = new Date();
             const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
 
             targetData.messages[inboxContact.id].push({
-                id: `msg-${Date.now()}`,
+                id: sharedId || `msg-${Date.now()}`,
                 senderId: from.actorId || from.npcId || from.phone,
                 senderName: from.name,
                 text: text.trim(),
                 timestamp: timeStr,
-                isIncoming: true,
-                location
+                isIncoming: true
             });
 
-            inboxContact.lastMessage = previewText;
-            if (location) inboxContact.lastLocation = location;
+            inboxContact.lastMessage = text.trim();
             inboxContact.unreadCount = (inboxContact.unreadCount || 0) + 1;
 
             await this.saveActorData(target.actorId, targetData);
@@ -364,6 +314,71 @@ export class ChatStore {
         await actor.setFlag(this.MODULE_ID, "callSignal", signal);
     }
 
+    /**
+     * Записать произвольное событие звонка в переписку (пропущенный, отклонённый,
+     * итог завершённого разговора и т.д.) — общая основа для всех подобных записей.
+     * Найдёт существующий контакт по номеру, а если такого ещё нет — создаст, чтобы
+     * запись не потерялась.
+     */
+    public static async logCallEvent(
+        ownerActorId: string,
+        otherName: string,
+        otherAvatar: string,
+        otherPhone: string,
+        text: string,
+        isIncoming: boolean = true
+    ): Promise<void> {
+        if (!otherPhone) return;
+
+        const actorData = this.getActorData(ownerActorId);
+        let contact = actorData.contacts.find(c => this.normalizePhone(c.phone) === this.normalizePhone(otherPhone));
+
+        if (!contact) {
+            contact = {
+                id: `contact-${otherPhone}`,
+                name: otherName,
+                phone: otherPhone,
+                avatar: otherAvatar,
+                isNPC: false,
+                lastMessage: ""
+            };
+            actorData.contacts.push(contact);
+        }
+
+        if (!actorData.messages[contact.id]) {
+            actorData.messages[contact.id] = [];
+        }
+
+        const now = new Date();
+        const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+        actorData.messages[contact.id].push({
+            id: `msg-${Date.now()}`,
+            senderId: isIncoming ? contact.id : ownerActorId,
+            senderName: isIncoming ? otherName : "Вы",
+            text,
+            timestamp: timeStr,
+            isIncoming
+        });
+
+        contact.lastMessage = text;
+        contact.unreadCount = (contact.unreadCount || 0) + 1;
+
+        await this.saveActorData(ownerActorId, actorData);
+    }
+
+    /**
+     * Записать пропущенный звонок в переписку — вызывается на стороне того, кто не принял
+     * звонок (отклонил сам, или его отменили/закончили, пока он ещё висел как "звонит").
+     */
+    public static async logMissedCall(
+        ownerActorId: string,
+        callerName: string,
+        callerAvatar: string,
+        callerPhone: string
+    ): Promise<void> {
+        await this.logCallEvent(ownerActorId, callerName, callerAvatar, callerPhone, "📞 Пропущенный звонок", true);
+    }
 
     /** Отправить сообщение от текущего актера конкретному контакту */
     public static async sendMessage(
@@ -371,8 +386,8 @@ export class ChatStore {
         contactId: string, 
         text: string, 
         isIncoming: boolean = false,
-        location?: LocationData
-    ): Promise<void> {
+        sharedId?: string
+    ): Promise<string> {
         const actorData = this.getActorData(ownerActorId);
 
         if (!actorData.messages[contactId]) {
@@ -381,38 +396,26 @@ export class ChatStore {
 
         const now = new Date();
         const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const id = sharedId || `msg-${Date.now()}`;
 
         const newMsg: Message = {
-            id: `msg-${Date.now()}`,
+            id,
             senderId: isIncoming ? contactId : ownerActorId,
             senderName: isIncoming ? "Собеседник" : "Вы",
             text: text.trim(),
             timestamp: timeStr,
-            isIncoming,
-            location
+            isIncoming
         };
 
         actorData.messages[contactId].push(newMsg);
 
         const contact = actorData.contacts.find(c => c.id === contactId);
         if (contact) {
-            contact.lastMessage = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
-            if (location) {
-                contact.lastLocation = location;
-            }
+            contact.lastMessage = text.trim();
         }
 
         await this.saveActorData(ownerActorId, actorData);
-    }
-
-    /** Удобный метод для делиться геопозицией */
-    public static async shareLocation(
-        ownerActorId: string,
-        contactId: string,
-        location: LocationData,
-        caption: string = "Моя геопозиция"
-    ): Promise<void> {
-        await this.sendMessage(ownerActorId, contactId, caption, false, location);
+        return id;
     }
 
     /** Отправить сообщение от GM (NPC) конкретному игроку/актеру */
@@ -422,8 +425,7 @@ export class ChatStore {
         senderName: string,
         text: string,
         avatar: string = "icons/svg/mystery-man.svg",
-        senderPhone?: string,
-        location?: LocationData
+        senderPhone?: string
     ): Promise<void> {
         const targetActor = this.getActorInstance(targetActorId);
         const senderActor = this.getActorInstance(senderId);
@@ -436,7 +438,6 @@ export class ChatStore {
         const actorData = this.getActorData(targetActorId);
 
         let contact = actorData.contacts.find(c => c.id === senderId || (senderPhone && this.normalizePhone(c.phone) === this.normalizePhone(senderPhone)));
-        const previewText = location ? `📍 [Геопозиция] ${text.trim()}` : text.trim();
 
         if (!contact) {
             contact = {
@@ -445,14 +446,12 @@ export class ChatStore {
                 phone: senderPhone || this.generateFormattedPhone(),
                 avatar: avatar,
                 isNPC: true,
-                lastMessage: previewText,
-                lastLocation: location,
+                lastMessage: text.trim(),
                 unreadCount: 1
             };
             actorData.contacts.push(contact);
         } else {
-            contact.lastMessage = previewText;
-            if (location) contact.lastLocation = location;
+            contact.lastMessage = text.trim();
             contact.unreadCount = (contact.unreadCount || 0) + 1;
         }
 
@@ -469,8 +468,7 @@ export class ChatStore {
             senderName: senderName,
             text: text.trim(),
             timestamp: timeStr,
-            isIncoming: true,
-            location
+            isIncoming: true
         });
 
         await this.saveActorData(targetActorId, actorData);
@@ -518,6 +516,18 @@ export class ChatStore {
     }
 
     /** Удалить контакт и переписку */
+    /** Изменить имя и/или аватар уже существующего контакта */
+    public static async updateContact(ownerActorId: string, contactId: string, updates: { name?: string; avatar?: string }): Promise<void> {
+        const actorData = this.getActorData(ownerActorId);
+        const contact = actorData.contacts.find(c => c.id === contactId);
+        if (!contact) return;
+
+        if (updates.name && updates.name.trim()) contact.name = updates.name.trim();
+        if (updates.avatar && updates.avatar.trim()) contact.avatar = updates.avatar.trim();
+
+        await this.saveActorData(ownerActorId, actorData);
+    }
+
     public static async removeContact(ownerActorId: string, contactId: string): Promise<void> {
         const actorData = this.getActorData(ownerActorId);
 
@@ -534,7 +544,123 @@ export class ChatStore {
         ui.notifications?.info(`🗑️ Контакт "${contactName}" удалён.`);
     }
 
+    /**
+     * Редактирует текст СВОЕГО уже отправленного сообщения. Правит свою копию и, если
+     * получится найти собеседника по номеру телефона, помечает ЕГО копию тем же текстом
+     * и меткой "отредактировано" — это возможно благодаря общему ID сообщения, который
+     * теперь генерируется один раз и используется и для своей копии, и для доставленной.
+     */
+    public static async editMessage(ownerActorId: string, contactId: string, messageId: string, newText: string): Promise<void> {
+        const actorData = this.getActorData(ownerActorId);
+        const messages = actorData.messages[contactId];
+        if (!messages) return;
+
+        const msg = messages.find(m => m.id === messageId);
+        if (!msg || msg.isIncoming) return; // редактировать можно только свои исходящие
+
+        msg.text = newText.trim();
+        msg.edited = true;
+
+        const contact = actorData.contacts.find(c => c.id === contactId);
+        if (contact && messages[messages.length - 1]?.id === messageId) {
+            contact.lastMessage = msg.text;
+        }
+
+        await this.saveActorData(ownerActorId, actorData);
+
+        if (contact?.phone) {
+            await this.propagateMessageMark(contact.phone, messageId, { text: msg.text, edited: true });
+        }
+    }
+
+    /**
+     * Удаляет СВОЁ отправленное сообщение — не убирает его из списка целиком, а прячет
+     * текст и показывает плашку "Сообщение удалено" (и себе, и собеседнику, если получится
+     * найти его копию по общему ID) — так у обеих сторон остаётся понятный след произошедшего.
+     */
+    public static async deleteMessage(ownerActorId: string, contactId: string, messageId: string): Promise<void> {
+        const actorData = this.getActorData(ownerActorId);
+        const messages = actorData.messages[contactId];
+        if (!messages) return;
+
+        const msg = messages.find(m => m.id === messageId);
+        if (!msg || msg.isIncoming) return; // удалять можно только свои исходящие
+
+        msg.deleted = true;
+        msg.text = "";
+
+        const contact = actorData.contacts.find(c => c.id === contactId);
+        if (contact && messages[messages.length - 1]?.id === messageId) {
+            contact.lastMessage = "Сообщение удалено";
+        }
+
+        await this.saveActorData(ownerActorId, actorData);
+
+        if (contact?.phone) {
+            await this.propagateMessageMark(contact.phone, messageId, { deleted: true, text: "" });
+        }
+    }
+
+    /**
+     * Находит копию сообщения (по общему ID) в данных собеседника и переносит туда те же
+     * изменения. Если собеседник — безактёрный НПС (нет отдельного Актёра) или сообщение
+     * там почему-то не нашлось (например, было отправлено ещё до этого обновления, без
+     * общего ID) — просто тихо ничего не делает, править нечего.
+     */
+    private static async propagateMessageMark(
+        toPhone: string,
+        messageId: string,
+        changes: { text?: string; edited?: boolean; deleted?: boolean }
+    ): Promise<void> {
+        const target = this.resolveIdentityByPhone(toPhone);
+        if (!target?.actorId) return;
+
+        const targetData = this.getActorData(target.actorId);
+
+        for (const cId in targetData.messages) {
+            const msg = targetData.messages[cId].find(m => m.id === messageId);
+            if (msg) {
+                if (changes.text !== undefined) msg.text = changes.text;
+                if (changes.edited !== undefined) msg.edited = changes.edited;
+                if (changes.deleted !== undefined) msg.deleted = changes.deleted;
+
+                const contact = targetData.contacts.find(c => c.id === cId);
+                const msgs = targetData.messages[cId];
+                if (contact && msgs[msgs.length - 1]?.id === messageId) {
+                    contact.lastMessage = changes.deleted ? "Сообщение удалено" : (changes.text ?? contact.lastMessage);
+                }
+
+                await this.saveActorData(target.actorId, targetData);
+                return;
+            }
+        }
+    }
+
     /** Собирает список всех уникальных NPC из всех доступных актеров мира */
+    /**
+     * Отметки "прочитано" для экрана "Ответы НПС" — личное состояние Мастера (какой
+     * последний ID сообщения он видел в каждой переписке), хранится на его пользователе.
+     * Это отдельная вещь от того, ответил ли Мастер — можно прочитать и пока не отвечать,
+     * badge при этом всё равно должен погаснуть, как и с обычными непрочитанными.
+     */
+    public static getNpcInboxSeenMap(): Record<string, string> {
+        try {
+            const map = (game as any).user?.getFlag(this.MODULE_ID, "npcInboxSeen");
+            return map || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    public static async markNpcInboxSeen(threadKey: string, lastMessageId: string): Promise<void> {
+        const user = (game as any).user;
+        if (!user) return;
+        const map = this.getNpcInboxSeenMap();
+        if (map[threadKey] === lastMessageId) return; // уже отмечено, не дёргаем лишний раз
+        map[threadKey] = lastMessageId;
+        await user.setFlag(this.MODULE_ID, "npcInboxSeen", map);
+    }
+
     static getGlobalNPCList() {
         const gm = (game as any).users?.find((u: any) => u.isGM);
         return gm?.getFlag(this.MODULE_ID, "globalNPCs") || [];

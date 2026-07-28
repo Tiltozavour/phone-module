@@ -272,30 +272,4 @@ export class ActorService {
         
         return phone;
     }
-
-    /** Поиск Актера в Foundry по его номеру телефона (включая токены на сцене) */
-    public static findActorByPhone(phone: string): any | undefined {
-        if (!phone) return undefined;
-
-        // 1. Ищем среди базовых актеров в боковой панели (game.actors)
-        const globalActor = (game as any).actors?.contents.find((a: any) => {
-            return typeof a.getFlag === "function" && a.getFlag("phone-module", "phoneNumber") === phone;
-        });
-
-        if (globalActor) return globalActor;
-
-        // 2. Если не нашли, ищем среди токенов на текущей сцене
-        const tokens = (canvas as any)?.tokens?.placeables || [];
-        for (const token of tokens) {
-            const tokenActor = token.actor;
-            if (tokenActor && typeof tokenActor.getFlag === "function") {
-                const tokenPhone = tokenActor.getFlag("phone-module", "phoneNumber");
-                if (tokenPhone === phone) {
-                    return tokenActor;
-                }
-            }
-        }
-
-        return undefined;
-    }
 }

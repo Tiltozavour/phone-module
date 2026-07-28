@@ -13,8 +13,7 @@ declare global {
                 senderId: string,
                 senderName: string,
                 text: string,
-                avatar?: string,
-                location?: any
+                avatar?: string
             ) => Promise<void>;
         };
     }
@@ -35,6 +34,7 @@ function updateToolbarBadge(): void {
     if ((game as any).user?.isGM) {
         const players = ActorService.getPlayerActors();
         const npcs = ChatStore.getGlobalNPCList();
+        const seenMap = ChatStore.getNpcInboxSeenMap();
         for (const player of players) {
             const data = ChatStore.getActorData(player.id);
             for (const npc of npcs) {
@@ -42,7 +42,8 @@ function updateToolbarBadge(): void {
                 if (contact) {
                     const msgs = data.messages[contact.id] || [];
                     const last = msgs[msgs.length - 1];
-                    if (last && !last.isIncoming) total++;
+                    const threadKey = `${player.id}__${npc.id}`;
+                    if (last && seenMap[threadKey] !== last.id) total++;
                 }
             }
         }
@@ -118,6 +119,7 @@ async function handleCallSignal(signal: any): Promise<void> {
             callId: signal.callId,
             callerName: signal.callerName,
             callerAvatar: signal.callerAvatar,
+            callerPhone: signal.callerPhone,
             npcContextName: signal.isNpcTarget && signal.npcContextName ? `для ${signal.npcContextName}` : undefined
         });
         (phoneApp as any).bringToFront?.();
@@ -176,14 +178,14 @@ Hooks.once("init", () => {
         },
 
         // Публичный метод отправки SMS от НПС для ГМа
-        sendSMS: async (targetActorId, senderId, senderName, text, avatar, location) => {
+        sendSMS: async (targetActorId, senderId, senderName, text, avatar) => {
             if (!game.user?.isGM) {
                 ui.notifications?.error("Только Мастер может отправлять SMS от НПС!");
                 return;
             }
 
             // 1. Сохраняем сообщение в ChatStore
-            await ChatStore.sendNPCMessage(targetActorId, senderId, senderName, text, avatar, undefined, location);
+            await ChatStore.sendNPCMessage(targetActorId, senderId, senderName, text, avatar);
 
             // 2. Уведомляем клиентов игрока через сокет (только всплывающее уведомление —
             // сам экран обновится через хук updateActor, см. ниже)
@@ -304,8 +306,6 @@ Hooks.once("ready", () => {
     // Слушатель событий сокета — используется только для всплывающих уведомлений
     // ("пришло сообщение"), сам экран телефона обновляется через хуки выше.
     (game as any).socket.on(`module.${ChatStore.MODULE_ID}`, async (message: any) => {
-        console.error("Phone Module | Получено сокет-сообщение:", message?.type, message);
-
         if (message.type === "NEW_MESSAGE") {
             const { targetActorId, senderName } = message.payload;
             const activeActor = ActorService.getCurrentOwner();

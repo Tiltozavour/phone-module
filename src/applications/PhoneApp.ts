@@ -6,12 +6,14 @@ import { ChatStore, Contact } from "../services/ChatStore";
 export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     private currentContactId: string | null = null;
     private npcInboxContext: { playerActorId: string; npcId: string } | null = null;
+    private editContactContext: string | null = null;
     private currentScreen: 'home' | 'messenger' | 'contacts' | 'settings' | 'gm-compose' | 'npc-inbox' = 'home';
     private activeCall: {
         callId: string;
         role: 'caller' | 'callee';
         otherName: string;
         otherAvatar: string;
+        otherPhone?: string; // нужен, чтобы записать пропущенный звонок в правильный контакт
         status: 'ringing' | 'connected';
         connectedAt?: number;
         npcContextName?: string; // для ГМа: "для НПС Аза" — уточнение, кому звонят
@@ -302,7 +304,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const actorData = ChatStore.getActorData(owner.actorId);
         const totalUnread = actorData.contacts.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
         const isGM = (game as any).user?.isGM;
-        const pendingNpcReplies = isGM ? this._collectNpcThreads().filter(t => t.needsReply).length : 0;
+        const pendingNpcReplies = isGM ? this._collectNpcThreads().filter(t => t.unread).length : 0;
         const theme = ActorService.getPhoneTheme();
 
         const clockBlock = `
@@ -379,7 +381,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
      * Панель Мастера на телефон игрока — получатель выбирается напрямую из списка,
      * поэтому спутать/промахнуться мимо адресата невозможно.
      */
-    private _getGmComposeHTML(owner: PhoneOwner): string {
+    private _getGmComposeHTML(owner: PhoneOwner, npcId?: string, targetActorId?: string): string {
         const globalNPCs = ChatStore.getGlobalNPCList();
         const players = ActorService.getPlayerActors();
 
@@ -407,6 +409,28 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             `;
         }
 
+        const selectedNpcId = npcId || globalNPCs[0]?.id;
+        const selectedTargetId = targetActorId || players[0]?.id;
+
+        let historyHTML = '<p style="color: #888; font-size: 11px; margin: 0;">Нет истории переписки с этим игроком от лица этого НПС.</p>';
+        if (selectedNpcId && selectedTargetId) {
+            const npc = globalNPCs.find((n: any) => n.id === selectedNpcId);
+            const data = ChatStore.getActorData(selectedTargetId);
+            const contact = npc ? data.contacts.find(c => ChatStore.normalizePhone(c.phone) === ChatStore.normalizePhone(npc.phone)) : undefined;
+            const messages = contact ? (data.messages[contact.id] || []) : [];
+
+            if (messages.length) {
+                // С точки зрения игрока: isIncoming:false — это ОН написал (показываем слева,
+                // как чужую реплику для нас), isIncoming:true — это НПС уже отвечал (справа, наше)
+                historyHTML = messages.map(m => `
+                    <div style="max-width: 80%; margin: 3px 0; padding: 5px 9px; border-radius: 10px; font-size: 11px; align-self: ${m.isIncoming ? 'flex-end' : 'flex-start'}; background: ${m.isIncoming ? '#2563eb' : '#3f3f46'}; color: #fff;">
+                        ${m.text}
+                        <div style="font-size: 8px; opacity: 0.6; margin-top: 2px;">${m.timestamp}</div>
+                    </div>
+                `).join('');
+            }
+        }
+
         return `
             <div class="gm-compose-screen" style="padding: 16px; display: flex; flex-direction: column; gap: 10px;">
                 <div class="app-header" style="display: flex; align-items: center; gap: 10px;">
@@ -416,13 +440,18 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
                 <label style="font-size: 11px; color: #aaa;">От лица кого:</label>
                 <select id="gm-compose-npc" style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px;">
-                    ${globalNPCs.map((npc: any) => `<option value="${npc.id}">${npc.name} (${npc.phone || 'без №'})</option>`).join('')}
+                    ${globalNPCs.map((npc: any) => `<option value="${npc.id}" ${npc.id === selectedNpcId ? 'selected' : ''}>${npc.name} (${npc.phone || 'без №'})</option>`).join('')}
                 </select>
 
                 <label style="font-size: 11px; color: #aaa;">Кому (игрок):</label>
                 <select id="gm-compose-target" style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px;">
-                    ${players.map((p: any) => `<option value="${p.id}">${p.name}</option>`).join('')}
+                    ${players.map((p: any) => `<option value="${p.id}" ${p.id === selectedTargetId ? 'selected' : ''}>${p.name}</option>`).join('')}
                 </select>
+
+                <label style="font-size: 11px; color: #aaa;">История переписки:</label>
+                <div id="gm-compose-history" style="max-height: 140px; overflow-y: auto; display: flex; flex-direction: column; background: #18181b; border: 1px solid #3f3f46; border-radius: 8px; padding: 8px;">
+                    ${historyHTML}
+                </div>
 
                 <label style="font-size: 11px; color: #aaa;">Сообщение:</label>
                 <textarea id="gm-compose-text" rows="4" placeholder="Текст сообщения..." style="background: #27272a; border: 1px solid #3f3f46; color: #fff; border-radius: 8px; padding: 8px; resize: none; font-family: inherit;"></textarea>
@@ -438,10 +467,11 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
     }
 
     /** Собирает все переписки "игрок ↔ безактёрный НПС" и отмечает, какие ждут ответа Мастера */
-    private _collectNpcThreads(): Array<{ playerActorId: string; playerName: string; npc: any; contact: Contact; needsReply: boolean }> {
+    private _collectNpcThreads(): Array<{ playerActorId: string; playerName: string; npc: any; contact: Contact; needsReply: boolean; unread: boolean; lastMessageId?: string }> {
         const players = ActorService.getPlayerActors();
         const npcs = ChatStore.getGlobalNPCList();
-        const threads: Array<{ playerActorId: string; playerName: string; npc: any; contact: Contact; needsReply: boolean }> = [];
+        const seenMap = ChatStore.getNpcInboxSeenMap();
+        const threads: Array<{ playerActorId: string; playerName: string; npc: any; contact: Contact; needsReply: boolean; unread: boolean; lastMessageId?: string }> = [];
 
         for (const player of players) {
             const data = ChatStore.getActorData(player.id);
@@ -451,9 +481,13 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     const messages = data.messages[contact.id] || [];
                     const lastMessage = messages[messages.length - 1];
                     // Последнее сообщение отправил игрок (isIncoming: false в ЕГО данных) —
-                    // значит, Мастер ещё не ответил на него.
+                    // значит, Мастер ещё не ответил на него. Это про "нужен ответ", а не про
+                    // "прочитано" — используется только для рамки в списке, не для счётчика.
                     const needsReply = !!lastMessage && !lastMessage.isIncoming;
-                    threads.push({ playerActorId: player.id, playerName: player.name, npc, contact, needsReply });
+                    // А это про реальное прочтение Мастером — именно оно должно гасить значок
+                    const threadKey = `${player.id}__${npc.id}`;
+                    const unread = !!lastMessage && seenMap[threadKey] !== lastMessage.id;
+                    threads.push({ playerActorId: player.id, playerName: player.name, npc, contact, needsReply, unread, lastMessageId: lastMessage?.id });
                 }
             }
         }
@@ -476,7 +510,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     <span style="font-weight: 600; color: #fff; font-size: 13px;">${t.playerName} ↔ ${t.npc.name}</span>
                     <p style="font-size: 11px; color: #888; margin: 2px 0 0 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${t.contact.lastMessage || 'Нет сообщений'}</p>
                 </div>
-                ${t.needsReply ? `<span class="unread-badge" style="background: #ef4444; color: #fff; font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 9px;">новое</span>` : ''}
+                ${t.unread ? `<span class="unread-badge" style="background: #ef4444; color: #fff; font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 9px;">новое</span>` : ''}
             </div>
         `).join('');
 
@@ -501,14 +535,21 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         const contact = npc ? data.contacts.find(c => ChatStore.normalizePhone(c.phone) === ChatStore.normalizePhone(npc.phone)) : undefined;
         const messages = contact ? (data.messages[contact.id] || []) : [];
 
+        // Отмечаем эту переписку прочитанной прямо сейчас, раз мы её показываем на экране —
+        // именно это должно гасить значок непрочитанного, а не факт отправки ответа
+        const lastMessage = messages[messages.length - 1];
+        if (lastMessage) {
+            ChatStore.markNpcInboxSeen(`${playerActorId}__${npcId}`, lastMessage.id);
+        }
+
         // Смотрим на переписку с точки зрения Мастера: то, что игрок отправил (isIncoming: false
         // в его данных) — это ЧУЖАЯ реплика для нас, показываем слева. То, что НПС когда-то уже
         // ответил (isIncoming: true) — это НАША реплика, показываем справа. То есть стороны
         // визуально зеркалятся относительно того, как их видит сам игрок — это ожидаемо и верно.
         const messagesHTML = messages.map(m => `
             <div class="message-bubble ${m.isIncoming ? 'outgoing' : 'incoming'}" style="max-width: 75%; margin: 4px 8px; padding: 6px 10px; border-radius: 12px; font-size: 12px; ${m.isIncoming ? 'align-self: flex-end; background: #2563eb; color: #fff;' : 'align-self: flex-start; background: #27272a; color: #fff;'}">
-                ${m.text}
-                <div style="font-size: 9px; opacity: 0.6; margin-top: 2px;">${m.timestamp}</div>
+                ${m.deleted ? '<em style="opacity: 0.6;">Сообщение удалено</em>' : m.text}
+                <div style="font-size: 9px; opacity: 0.6; margin-top: 2px;">${m.timestamp}${m.edited && !m.deleted ? ' · изменено' : ''}</div>
             </div>
         `).join('');
 
@@ -564,6 +605,14 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         this._updateScreen(this._getCallScreenHTML());
     }
 
+    /** Записать пропущенный звонок себе в переписку — вызывается, только когда МЫ и есть
+     * та сторона, что не поговорила: либо сами отклонили, либо звонок сорвался, пока мы
+     * ещё не ответили. */
+    private async _logMissedCall(owner: PhoneOwner): Promise<void> {
+        if (!this.activeCall?.otherPhone) return;
+        await ChatStore.logMissedCall(owner.actorId, this.activeCall.otherName, this.activeCall.otherAvatar, this.activeCall.otherPhone);
+    }
+
     private async _doDeclineCall(owner: PhoneOwner): Promise<void> {
         if (!this.activeCall) return;
         await ChatStore.sendCallSignal(owner.actorId, {
@@ -572,16 +621,31 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             timestamp: Date.now(),
             accepted: false
         } as any);
+        await this._logMissedCall(owner);
         await this._clearActiveCallAndRefresh();
     }
 
     private async _doEndOrCancelCall(owner: PhoneOwner): Promise<void> {
         if (!this.activeCall) return;
+
+        const wasConnected = this.activeCall.status === 'connected';
+        const duration = this.activeCall.connectedAt ? Math.floor((Date.now() - this.activeCall.connectedAt) / 1000) : 0;
+        const otherName = this.activeCall.otherName;
+        const otherAvatar = this.activeCall.otherAvatar;
+        const otherPhone = this.activeCall.otherPhone;
+
         await ChatStore.sendCallSignal(owner.actorId, {
             callId: this.activeCall.callId,
             type: 'end',
             timestamp: Date.now()
         } as any);
+
+        if (wasConnected && otherPhone) {
+            const mm = String(Math.floor(duration / 60)).padStart(2, '0');
+            const ss = String(duration % 60).padStart(2, '0');
+            await ChatStore.logCallEvent(owner.actorId, otherName, otherAvatar, otherPhone, `📞 Звонок завершён (${mm}:${ss})`, false);
+        }
+
         await this._clearActiveCallAndRefresh();
     }
 
@@ -690,22 +754,23 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             timestamp: Date.now(),
             callerName: owner.name,
             callerAvatar: owner.avatar,
+            callerPhone: owner.phone,
             targetActorId: identity.actorId || null,
             isNpcTarget: !!identity.npcId,
             npcContextName: identity.npcId ? identity.name : undefined
         };
-        console.error("Phone Module | Отправляю сигнал звонка (через флаг):", callPayload);
 
         await ChatStore.sendCallSignal(owner.actorId, callPayload as any);
     }
 
     /** Вызывается извне (из phone.ts), когда пришёл сокет-сигнал о звонке нам */
-    public showIncomingCall(info: { callId: string; callerName: string; callerAvatar: string; npcContextName?: string }): void {
+    public showIncomingCall(info: { callId: string; callerName: string; callerAvatar: string; callerPhone?: string; npcContextName?: string }): void {
         this.activeCall = {
             callId: info.callId,
             role: 'callee',
             otherName: info.callerName,
             otherAvatar: info.callerAvatar,
+            otherPhone: info.callerPhone,
             status: 'ringing',
             npcContextName: info.npcContextName
         };
@@ -723,13 +788,40 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             this.refreshCurrentScreen();
         } else {
             ui.notifications?.info(`📞 ${this.activeCall.otherName} отклонил(а) звонок.`);
+            const owner = ActorService.getCurrentOwner();
+            if (owner && this.activeCall.otherPhone) {
+                ChatStore.logCallEvent(
+                    owner.actorId, this.activeCall.otherName, this.activeCall.otherAvatar,
+                    this.activeCall.otherPhone, `📞 ${this.activeCall.otherName} отклонил(а) звонок`, true
+                );
+            }
             this._clearActiveCallAndRefresh();
         }
     }
 
-    /** Вызывается извне — звонок завершён или отменён с другой стороны */
+    /** Вызывается извне — звонок завершён или сорвался с другой стороны */
     public handleCallEndedRemotely(callId: string): void {
         if (!this.activeCall || this.activeCall.callId !== callId) return;
+
+        const wasConnected = this.activeCall.status === 'connected';
+        const wasRingingAsCallee = this.activeCall.status === 'ringing' && this.activeCall.role === 'callee';
+        const duration = this.activeCall.connectedAt ? Math.floor((Date.now() - this.activeCall.connectedAt) / 1000) : 0;
+        const owner = ActorService.getCurrentOwner();
+
+        if (owner && this.activeCall.otherPhone) {
+            if (wasRingingAsCallee) {
+                // Звонивший отменил, пока мы ещё не ответили — это пропущенный звонок у нас
+                ChatStore.logMissedCall(owner.actorId, this.activeCall.otherName, this.activeCall.otherAvatar, this.activeCall.otherPhone);
+            } else if (wasConnected) {
+                const mm = String(Math.floor(duration / 60)).padStart(2, '0');
+                const ss = String(duration % 60).padStart(2, '0');
+                ChatStore.logCallEvent(
+                    owner.actorId, this.activeCall.otherName, this.activeCall.otherAvatar,
+                    this.activeCall.otherPhone, `📞 Звонок завершён (${mm}:${ss})`, true
+                );
+            }
+        }
+
         this._clearActiveCallAndRefresh();
     }
 
@@ -909,18 +1001,47 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
     private _renderContactItem(contact: Contact): string {
         return `
-            <div class="contact-item" data-contact-id="${contact.id}" style="display: flex; align-items: center; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer; justify-content: space-between;">
-                <div style="display: flex; align-items: center; flex: 1; overflow: hidden;">
+            <div class="contact-item" data-contact-id="${contact.id}" style="padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
+                <div style="display: flex; align-items: center;">
                     <img src="${contact.avatar}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
                     <div class="contact-info" style="flex: 1; overflow: hidden;">
                         <div class="contact-name" style="font-weight: 600; color: #fff; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;">${contact.name}</div>
                         <div class="contact-phone" style="font-size: 11px; color: #888;">${contact.phone || 'Без номера'}</div>
                     </div>
                 </div>
-                <div style="display: flex; gap: 8px;">
-                    <button class="call-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #22c55e; cursor: pointer;"><i class="fa-solid fa-phone"></i></button>
-                    <button class="start-chat-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #2563eb; cursor: pointer;"><i class="fa-solid fa-comment"></i></button>
-                    <button class="delete-contact-btn" data-contact-id="${contact.id}" data-contact-name="${contact.name}" style="background: none; border: none; color: #ef4444; cursor: pointer;"><i class="fa-solid fa-trash"></i></button>
+                <div style="display: flex; justify-content: flex-start; gap: 8px; margin-top: 6px;">
+                    <button class="call-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #22c55e; cursor: pointer; padding: 2px;"><i class="fa-solid fa-phone"></i></button>
+                    <button class="start-chat-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #2563eb; cursor: pointer; padding: 2px;"><i class="fa-solid fa-comment"></i></button>
+                    <button class="edit-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #f59e0b; cursor: pointer; padding: 2px;"><i class="fa-solid fa-pen"></i></button>
+                    <button class="delete-contact-btn" data-contact-id="${contact.id}" data-contact-name="${contact.name}" style="background: none; border: none; color: #ef4444; cursor: pointer; padding: 2px;"><i class="fa-solid fa-trash"></i></button>
+                </div>
+            </div>
+        `;
+    }
+
+    private _getEditContactFormHTML(contact: Contact): string {
+        return `
+            <div class="edit-contact-screen">
+                <div class="app-header chat-header-nav" style="display: flex; align-items: center; gap: 10px; padding: 10px 15px;">
+                    <button id="back-to-contacts-btn" class="back-btn"><i class="fa-solid fa-chevron-left"></i></button>
+                    <h3 style="margin: 0;">Изменить контакт</h3>
+                </div>
+                <div class="edit-contact-form" style="padding: 15px; display: flex; flex-direction: column; gap: 12px;">
+                    <div class="form-group">
+                        <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-user"></i> Имя / Псевдоним</label>
+                        <input type="text" id="edit-contact-name" value="${contact.name}" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
+                    </div>
+
+                    <div class="form-group">
+                        <label style="font-size: 11px; color: #aaa;"><i class="fa-solid fa-image"></i> Путь к аватарке</label>
+                        <input type="text" id="edit-contact-avatar" value="${contact.avatar}" autocomplete="off" style="width: 100%; background: #222; border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px;">
+                    </div>
+
+                    <p style="font-size: 10px; color: #888; margin: 0;">Номер телефона нельзя менять здесь — он используется для доставки сообщений и звонков.</p>
+
+                    <button id="save-edit-contact-btn" class="save-btn" style="background: #2563eb; color: #fff; border: none; padding: 8px; border-radius: 6px; cursor: pointer; margin-top: 10px;">
+                        <i class="fa-solid fa-check"></i> Сохранить изменения
+                    </button>
                 </div>
             </div>
         `;
@@ -992,9 +1113,16 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         }
 
         const messagesHTML = messages.map(m => `
-            <div class="message-bubble ${m.isIncoming ? 'incoming' : 'outgoing'}" style="align-self: ${m.isIncoming ? 'flex-start' : 'flex-end'}; max-width: 75%; background: ${m.isIncoming ? '#27272a' : '#2563eb'}; color: #fff; padding: 8px 12px; border-radius: 12px; font-size: 12px; margin-bottom: 6px;">
-                <p class="message-text" style="margin: 0;">${m.text}</p>
-                <span class="message-time" style="font-size: 9px; color: rgba(255,255,255,0.6); text-align: right; display: block; margin-top: 4px;">${m.timestamp}</span>
+            <div class="message-bubble ${m.isIncoming ? 'incoming' : 'outgoing'}" style="align-self: ${m.isIncoming ? 'flex-start' : 'flex-end'}; max-width: 75%; background: ${m.isIncoming ? '#27272a' : '#2563eb'}; color: #fff; padding: 8px 12px; border-radius: 12px; font-size: 12px; margin-bottom: 6px; position: relative;">
+                <p class="message-text" style="margin: 0; ${m.deleted ? 'font-style: italic; opacity: 0.6;' : ''}">${m.deleted ? 'Сообщение удалено' : m.text}</p>
+                <div style="display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 4px;">
+                    ${!m.isIncoming && !m.deleted ? `
+                        <i class="fa-solid fa-pen edit-message-btn" data-msg-id="${m.id}" style="font-size: 9px; opacity: 0.6; cursor: pointer;"></i>
+                        <i class="fa-solid fa-trash delete-message-btn" data-msg-id="${m.id}" style="font-size: 9px; opacity: 0.6; cursor: pointer;"></i>
+                    ` : ''}
+                    ${m.edited && !m.deleted ? `<span style="font-size: 9px; color: rgba(255,255,255,0.5); font-style: italic;">изменено</span>` : ''}
+                    <span class="message-time" style="font-size: 9px; color: rgba(255,255,255,0.6);">${m.timestamp}</span>
+                </div>
             </div>
         `).join("");
 
@@ -1058,10 +1186,8 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
         html.addEventListener('click', async (e) => {
             const target = e.target as HTMLElement;
-            console.error("Phone Module | Клик по телефону, target:", target, "class:", target?.className);
             const owner = ActorService.getCurrentOwner();
             if (!owner) {
-                console.error("Phone Module | owner не определён — клик проигнорирован");
                 return;
             }
 
@@ -1157,7 +1283,38 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 return;
             }
 
+            const editContactBtn = target.closest('.edit-contact-btn') as HTMLElement;
+            if (editContactBtn) {
+                const contactId = editContactBtn.dataset.contactId;
+                if (contactId) {
+                    const actorData = ChatStore.getActorData(owner.actorId);
+                    const contact = actorData.contacts.find(c => c.id === contactId);
+                    if (contact) {
+                        this.editContactContext = contactId;
+                        this.currentScreen = 'contacts';
+                        this._updateScreen(this._getEditContactFormHTML(contact));
+                    }
+                }
+                return;
+            }
+
+            if (target.closest('#save-edit-contact-btn') && this.editContactContext) {
+                const nameInput = document.getElementById('edit-contact-name') as HTMLInputElement | null;
+                const avatarInput = document.getElementById('edit-contact-avatar') as HTMLInputElement | null;
+
+                await ChatStore.updateContact(owner.actorId, this.editContactContext, {
+                    name: nameInput?.value,
+                    avatar: avatarInput?.value
+                });
+
+                this.editContactContext = null;
+                this.currentScreen = 'contacts';
+                this._updateScreen(this._getContactsListHTML(owner));
+                return;
+            }
+
             if (target.closest('#back-to-contacts-btn')) {
+                this.editContactContext = null;
                 this.currentScreen = 'contacts';
                 this._updateScreen(this._getContactsListHTML(owner));
                 return;
@@ -1220,12 +1377,10 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
             const callBtn = target.closest('.call-contact-btn') as HTMLElement;
             if (callBtn) {
-                console.error("Phone Module | Клик по кнопке звонка обнаружен, contactId:", callBtn.dataset.contactId);
                 const contactId = callBtn.dataset.contactId;
                 if (contactId) {
                     const actorData = ChatStore.getActorData(owner.actorId);
                     const contact = actorData.contacts.find(c => c.id === contactId);
-                    console.error("Phone Module | Найден контакт для звонка:", contact);
                     if (contact) await this._handleInitiateCall(contact, owner);
                 }
                 return;
@@ -1348,6 +1503,49 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 return;
             }
 
+            const editMsgBtn = target.closest('.edit-message-btn') as HTMLElement;
+            if (editMsgBtn && this.currentContactId) {
+                const msgId = editMsgBtn.dataset.msgId;
+                const actorData = ChatStore.getActorData(owner.actorId);
+                const messages = actorData.messages[this.currentContactId] || [];
+                const msg = messages.find(m => m.id === msgId);
+                if (msg && msgId) {
+                    const newText = await (Dialog as any).prompt({
+                        title: "Изменить сообщение",
+                        content: `<textarea id="edit-msg-textarea" style="width:100%; min-height:70px;">${msg.text}</textarea>`,
+                        callback: (html: any) => html.find('#edit-msg-textarea').val(),
+                        rejectClose: false
+                    });
+                    if (newText && newText.trim() && newText.trim() !== msg.text) {
+                        await ChatStore.editMessage(owner.actorId, this.currentContactId, msgId, newText);
+                        const contact = actorData.contacts.find(c => c.id === this.currentContactId);
+                        if (contact) this._updateScreen(this._getChatConversationHTML(owner, contact));
+                    }
+                }
+                return;
+            }
+
+            const deleteMsgBtn = target.closest('.delete-message-btn') as HTMLElement;
+            if (deleteMsgBtn && this.currentContactId) {
+                const msgId = deleteMsgBtn.dataset.msgId;
+                if (msgId) {
+                    const confirmed = await (Dialog as any).confirm({
+                        title: "Удалить сообщение",
+                        content: "<p>Удалить это сообщение из вашей переписки? У собеседника его копия останется без изменений.</p>",
+                        yes: () => true,
+                        no: () => false,
+                        defaultYes: false
+                    });
+                    if (confirmed) {
+                        await ChatStore.deleteMessage(owner.actorId, this.currentContactId, msgId);
+                        const actorData = ChatStore.getActorData(owner.actorId);
+                        const contact = actorData.contacts.find(c => c.id === this.currentContactId);
+                        if (contact) this._updateScreen(this._getChatConversationHTML(owner, contact));
+                    }
+                }
+                return;
+            }
+
             const deleteBtn = target.closest('.delete-contact-btn') as HTMLElement;
             if (deleteBtn) {
                 e.stopPropagation();
@@ -1404,6 +1602,16 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                 if (newOwner) {
                     this._updateScreen(this._getSettingsHTML(newOwner));
                 }
+                return;
+            }
+
+            if (target.id === 'gm-compose-npc' || target.id === 'gm-compose-target') {
+                const owner = ActorService.getCurrentOwner();
+                if (!owner) return;
+                const npcSelect = document.getElementById('gm-compose-npc') as HTMLSelectElement | null;
+                const targetSelect = document.getElementById('gm-compose-target') as HTMLSelectElement | null;
+                this._updateScreen(this._getGmComposeHTML(owner, npcSelect?.value, targetSelect?.value));
+                return;
             }
         });
     }
@@ -1476,6 +1684,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             timestamp: Date.now(),
             callerName: npc.name,
             callerAvatar: npc.avatar,
+            callerPhone: npc.phone,
             targetActorId,
             isNpcTarget: false
         } as any);
@@ -1505,7 +1714,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         });
 
         ui.notifications?.info(`📱 Сообщение от "${npc.name}" отправлено!`);
-        textArea.value = "";
+        this._updateScreen(this._getGmComposeHTML(owner, npcSelect.value, targetSelect.value));
     }
 
     private async _handleAddContactSave(owner: PhoneOwner): Promise<void> {
@@ -1591,11 +1800,11 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             });
         } else {
             // Обычная отправка от текущего владельца телефона своему собеседнику
-            await ChatStore.sendMessage(owner.actorId, contact.id, text, false);
+            const messageId = await ChatStore.sendMessage(owner.actorId, contact.id, text, false);
 
             if (contact.phone) {
                 const fromIdentity = { phone: owner.phone, name: owner.name, avatar: owner.avatar };
-                const delivery = await ChatStore.deliverMessage(fromIdentity, contact.phone, text);
+                const delivery = await ChatStore.deliverMessage(fromIdentity, contact.phone, text, messageId);
 
                 if (delivery.delivered && delivery.targetId) {
                     // Доставлено настоящему актёру (другому игроку) — уведомляем его
