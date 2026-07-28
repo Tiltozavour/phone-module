@@ -79,7 +79,57 @@ This module is especially aimed at modern-day tabletop campaigns such as:
 * [ ] Gallery
 * [ ] Sound effects
 
+---
 
+## 🎨 Phone Themes
+
+The module supports different phone styles to better fit various tabletop settings and character concepts.
+
+### 📱 Modern Smartphone
+
+A contemporary smartphone interface designed for modern campaigns.
+
+Suitable for:
+
+* urban fantasy
+* Vampire: The Masquerade modern chronicles
+* investigation games
+* contemporary roleplaying
+
+---
+
+### ☎️ Classic Button Phone
+
+A retro mobile phone interface inspired by early 2000s devices.
+
+Available variants:
+
+* ⚪ White
+* ⚫ Black
+
+Suitable for:
+
+* early 2000s campaigns
+* crime stories
+* horror settings
+* nostalgic scenarios
+
+---
+
+### 🟢 Matrix Terminal
+
+A minimal borderless green terminal-style phone interface inspired by classic cyberpunk aesthetics.
+
+Suitable for:
+
+* cyberpunk campaigns
+* hacker characters
+* sci-fi settings
+* digital worlds
+
+---
+
+Themes allow players and game masters to choose a phone style that matches the atmosphere of their story.
 ---
 
 # 📦 Installation
@@ -108,6 +158,7 @@ Current focus:
 * immersive roleplay features
 
 ---
+
 
 # 🤝 Contributions
 
