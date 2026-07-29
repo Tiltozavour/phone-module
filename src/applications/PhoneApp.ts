@@ -62,6 +62,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                     <i class="fa-solid fa-signal"></i>
                     <i class="fa-solid fa-wifi"></i>
                     <i class="fa-solid fa-battery-full"></i>
+                    <i class="fa-solid fa-xmark phone-close-btn" id="phone-close-btn" title="Закрыть"></i>
                 </div>
             </div>
 
@@ -139,6 +140,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
         };
 
         handle.addEventListener('pointerdown', (e: PointerEvent) => {
+            if ((e.target as HTMLElement)?.closest('#phone-close-btn')) return; // не тащим окно, если жмут на крестик
             dragging = true;
             handle.style.cursor = 'grabbing';
             startX = e.clientX;
@@ -1001,7 +1003,7 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
 
     private _renderContactItem(contact: Contact): string {
         return `
-            <div class="contact-item" data-contact-id="${contact.id}" style="padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
+            <div class="contact-item" data-contact-id="${contact.id}" style="display: block; padding: 8px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;">
                 <div style="display: flex; align-items: center;">
                     <img src="${contact.avatar}" style="width: 36px; height: 36px; border-radius: 50%; object-fit: cover; margin-right: 10px;">
                     <div class="contact-info" style="flex: 1; overflow: hidden;">
@@ -1009,11 +1011,11 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
                         <div class="contact-phone" style="font-size: 11px; color: #888;">${contact.phone || 'Без номера'}</div>
                     </div>
                 </div>
-                <div style="display: flex; justify-content: flex-start; gap: 8px; margin-top: 6px;">
-                    <button class="call-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #22c55e; cursor: pointer; padding: 2px;"><i class="fa-solid fa-phone"></i></button>
-                    <button class="start-chat-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #2563eb; cursor: pointer; padding: 2px;"><i class="fa-solid fa-comment"></i></button>
-                    <button class="edit-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #f59e0b; cursor: pointer; padding: 2px;"><i class="fa-solid fa-pen"></i></button>
-                    <button class="delete-contact-btn" data-contact-id="${contact.id}" data-contact-name="${contact.name}" style="background: none; border: none; color: #ef4444; cursor: pointer; padding: 2px;"><i class="fa-solid fa-trash"></i></button>
+                <div style="display: flex; justify-content: flex-end; gap: 16px; margin-top: 6px;">
+                    <button class="call-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #22c55e; cursor: pointer; padding: 4px;"><i class="fa-solid fa-phone"></i></button>
+                    <button class="start-chat-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #2563eb; cursor: pointer; padding: 4px;"><i class="fa-solid fa-comment"></i></button>
+                    <button class="edit-contact-btn" data-contact-id="${contact.id}" style="background: none; border: none; color: #f59e0b; cursor: pointer; padding: 4px;"><i class="fa-solid fa-pen"></i></button>
+                    <button class="delete-contact-btn" data-contact-id="${contact.id}" data-contact-name="${contact.name}" style="background: none; border: none; color: #ef4444; cursor: pointer; padding: 4px;"><i class="fa-solid fa-trash"></i></button>
                 </div>
             </div>
         `;
@@ -1182,6 +1184,11 @@ export class PhoneApp extends foundry.applications.api.ApplicationV2 {
             this.currentScreen = 'home';
             const owner = ActorService.getCurrentOwner();
             if (owner) this._updateScreen(this._getHomeScreenHTML(owner));
+        });
+
+        html.querySelector('#phone-close-btn')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.close();
         });
 
         html.addEventListener('click', async (e) => {

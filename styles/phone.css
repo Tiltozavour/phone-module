@@ -135,6 +135,19 @@
     margin-right: 6px;
     color: #fff;
 }
+
+.phone-close-btn {
+    margin-left: 4px;
+    padding: 2px 4px;
+    font-size: 13px !important;
+    cursor: pointer;
+    opacity: 0.75;
+}
+
+.phone-close-btn:hover {
+    opacity: 1;
+    color: #ef4444;
+}
 /* --- Основной экран смартфона --- */
 .phone-screen {
     flex: 1;
